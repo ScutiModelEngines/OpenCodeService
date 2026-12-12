@@ -1,0 +1,26 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "standard",
+  "agents": {
+    "light": {
+      "description": "Titles, classification, short rewrites",
+      "mode": "primary",
+      "model": "opencode/nemotron-3.5-lightning-free"
+    },
+    "standard": {
+      "description": "Chat, summaries, simple code",
+      "mode": "primary",
+      "model": "opencode/mimo-v2.6-flash-free"
+    },
+    "heavy": {
+      "description": "Coding and tool use",
+      "mode": "primary",
+      "model": "opencode/deepseek-v4.1-flash-free"
+    },
+    "extreme": {
+      "description": "Hard reasoning",
+      "mode": "primary",
+      "model": "opencode/big-pickle"
+    }
+  }
+}

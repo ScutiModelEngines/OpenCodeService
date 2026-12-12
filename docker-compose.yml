@@ -1,0 +1,31 @@
+services:
+  opencode:
+    image: ghcr.io/anomalyco/opencode:${SERVICE_VERSION:-2.4.5}
+    container_name: opencode
+    restart: unless-stopped
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
+    environment:
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
+    working_dir: /workspace
+    volumes:
+      - ./data/share:/root/.local/share/opencode
+      - ./data/config:/root/.config/opencode
+      - ./workspace:/workspace
+      - ./opencode.json:/etc/opencode/opencode.json:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # Login page in front of OpenCode, so phones get a form instead of the browser popup.
+  gate:
+    image: caddy:2.10-alpine
+    container_name: opencode-gate
+    restart: unless-stopped
+    depends_on:
+      - opencode
+    ports:
+      - "${SERVICE_BIND:-0.0.0.0}:${SERVICE_PORT:-29655}:8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./login.html:/srv/login.html:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

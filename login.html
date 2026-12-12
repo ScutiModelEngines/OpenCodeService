@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · OpenCode</title>
+<style>
+  :root { color-scheme: light dark; --bg: light-dark(#f4f4f4, #121212); --card: light-dark(#fff, #1e1e1e);
+          --text: light-dark(#1a1a1a, #ececec); --line: light-dark(#8a8a8a, #777); --error: light-dark(#b3261e, #ffb4ab); }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100dvh; display: grid; place-items: center; padding: 16px;
+         background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+  h1 { margin: 0 0 16px; text-align: center; font: 64px/1.2 Palatino, "Palatino Linotype", serif; }
+  main { width: min(100%, 384px); }
+  form { display: grid; gap: 8px; padding: 32px; background: var(--card); border-radius: 16px; }
+  input, button { min-height: 48px; padding: 8px 16px; font: inherit; color: inherit; }
+  input { width: 100%; background: transparent; border: 1px solid var(--line); border-radius: 8px; }
+  button { cursor: pointer; border: 0; border-radius: 999px; background: var(--text); color: var(--card); font-weight: 600; }
+  button:active { transform: scale(.97); }
+  button:disabled { opacity: .6; cursor: progress; }
+  #submit { margin-top: 16px; }
+  #theme { position: fixed; top: 8px; right: 8px; background: transparent; color: var(--text); }
+  #error { min-height: 24px; margin: 0; color: var(--error); }
+  @media (max-height: 420px) { h1 { display: none; } }
+</style>
+</head>
+<body>
+<button type="button" id="theme">Theme: system</button>
+<main>
+  <h1>OpenCode</h1>
+  <form id="form">
+    <input name="username" autocomplete="username" value="opencode" hidden>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" placeholder="Server password" required autofocus>
+    <p id="error" role="alert"></p>
+    <button id="submit">Sign in</button>
+  </form>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+
+  const themes = ['system', 'light', 'dark'];
+  const applyTheme = (name) => {
+    localStorage.setItem('gate-theme', name);
+    document.documentElement.style.colorScheme = name === 'system' ? 'light dark' : name;
+    $('theme').textContent = `Theme: ${name}`;
+  };
+  applyTheme(localStorage.getItem('gate-theme') || 'system');
+  $('theme').onclick = () => applyTheme(themes[(themes.indexOf(localStorage.getItem('gate-theme')) + 1) % 3]);
+
+  $('form').onsubmit = async (event) => {
+    event.preventDefault();
+    const button = $('submit');
+    const bytes = new TextEncoder().encode(`opencode:${$('password').value}`);
+    const token = btoa(String.fromCharCode(...bytes));
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    $('error').textContent = '';
+    try {
+      const response = await fetch('/api/info', { headers: { Authorization: `Basic ${token}` }, cache: 'no-store' });
+      if (response.ok) {
+        const secure = location.protocol === 'https:' ? '; Secure' : '';
+        document.cookie = `oc_auth=${token}; Path=/; Max-Age=2592000; SameSite=Lax${secure}`;
+        location.replace('/');
+        return;
+      }
+      $('error').textContent = response.status === 401 ? 'Wrong password.' : `Server error (${response.status}).`;
+    } catch {
+      $('error').textContent = 'Cannot reach the server.';
+    }
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+    $('password').select();
+  };
+</script>
+</body>
+</html>

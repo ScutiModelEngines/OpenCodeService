@@ -2,3 +2,6 @@
 .env.local
 data/
 workspace/
+.analysis/
+__pycache__/
+.venv/

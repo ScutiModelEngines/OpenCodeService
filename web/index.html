@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenCode Admin</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<main id="auth" class="auth" hidden>
+  <form id="auth-form" class="card" autocomplete="on">
+    <h1 class="brand">OpenCode Admin</h1>
+    <p id="auth-hint" class="hint"></p>
+    <label id="code-row" hidden>Setup code
+      <input id="code" name="code" autocomplete="off" placeholder="8 characters from the service log" spellcheck="false">
+    </label>
+    <label>Password
+      <input id="pw" name="password" type="password" autocomplete="current-password" placeholder="At least 8 characters" required>
+    </label>
+    <p id="auth-error" class="err" role="alert"></p>
+    <button id="auth-go" class="pill primary" type="submit"><span>Log in</span></button>
+  </form>
+</main>
+
+<div id="app" class="app" hidden>
+  <header class="top">
+    <button id="collapse" class="ic" type="button" aria-label="Collapse the menu"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+    <span class="brand small">OpenCode Admin</span>
+    <ol class="crumbs" id="crumbs"></ol>
+    <button id="theme" class="ic push" type="button" aria-label="Change theme"><svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
+  </header>
+  <div class="shell">
+    <nav id="rail" class="rail" aria-label="Pages"></nav>
+    <section class="main">
+      <div class="mhead"><h1 id="mtitle"></h1><button id="theme2" class="ic" type="button" aria-label="Change theme"><svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button></div>
+      <div id="view" class="view"></div>
+    </section>
+  </div>
+  <nav id="tabs" class="tabs" aria-label="Pages"></nav>
+</div>
+
+<div id="tip" class="tip" role="presentation"></div>
+<dialog id="dlg" class="dlg"></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="static/app.js" type="module"></script>
+</body>
+</html>

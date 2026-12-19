@@ -1,10 +1,39 @@
 # OpenCodeService
 
-Installs the official [OpenCode](https://opencode.ai/docs/) CLI on this PC. CLI only: no web app, no Docker, no port.
+Self-hosted admin page for the official [OpenCode](https://opencode.ai/docs/) CLI, plus the scripts that install the CLI. It does not use OpenCode's own web UI.
 
-It is not an API for other apps. OpenCode limits free chat models to its own client ([docs](https://opencode.ai/docs/zen/), [terms](https://opencode.ai/legal/terms-of-service)).
+The page has four views: **Playground** (send one prompt to a tier or free model), **API keys** (keys that let other apps call the models), **Models and tiers** (benchmark, tier groups, which model each tier uses) and **Settings** (default model, time limit, parallel prompts, admin password). Port `29655`.
 
-## Install on Windows
+OpenCode limits free chat models to its own client ([docs](https://opencode.ai/docs/zen/), [terms](https://opencode.ai/legal/terms-of-service)). The API calls the CLI, not an imitation of it, but check the terms before you give a key to another app.
+
+## Run on the server
+
+The server folder is a git clone. From the project folder run `run.bat` and choose **4**, or on the server:
+
+```bash
+cd /media/ZimaOS-HD/Apps/ModelEngines/OpenCodeService
+git pull && docker compose up -d --build
+```
+
+1. Read the setup code in the log: `docker compose logs admin | grep "setup code"`.
+2. Open `http://scutiserver1.local:29655`, enter the code and choose an admin password.
+3. Open **API keys**, create a key (shown once) and use it:
+
+```bash
+curl http://scutiserver1.local:29655/v1/chat/completions -H "Authorization: Bearer <key>" -H "Content-Type: application/json" -d '{"model":"heavy","messages":[{"role":"user","content":"hi"}]}'
+```
+
+`model` is `light`, `standard`, `heavy`, `extreme` or a free model id such as `opencode/big-pickle`. Paid models are refused. No streaming. `GET /v1/models` lists what is allowed.
+
+Forgot the password: `docker compose exec admin python -m opencode_admin reset-password`, restart, and use the new setup code from the log.
+
+Back up `data/` (`admin.db` holds keys, tiers, settings; `secret.key` signs sessions). Do not expose this port to the internet over plain HTTP. Add it to ServiceHub by hand with `http://host.docker.internal:29655`; the page uses relative URLs, so the `/s/<id>/` proxy should work (not tested).
+
+Upgrade the CLI inside the image: change `OPENCODE_VERSION` in `Dockerfile` and rebuild. The prompt runs as an unprivileged user with every tool denied, so it can chat but cannot read files or run commands.
+
+## Use the CLI directly
+
+### Windows
 
 Run `run.bat`:
 
@@ -13,20 +42,31 @@ Run `run.bat`:
 
 Then run `opencode` in a project folder and connect your account.
 
-## Install on Linux
+### Linux
 
 Run `./install.sh`. It runs the official install script from opencode.ai (no Node needed), then copies `opencode.json` to `~/.config/opencode`. An existing file is kept. Update the server copy with `git pull`.
 
 ## Tiers
 
-`opencode.json` defines one agent per tier. Switch agents by hand. There is no rotation or automatic fallback.
+`opencode.json` defines one agent per tier. It seeds the admin page; after that the page's tier map wins. Name-based groups: `light` none yet (it keeps the old model), `standard` lightning, `heavy` mimo, deepseek, nemotron super-vl, `extreme` big-pickle. Switch agents by hand. There is no rotation or automatic fallback.
 
 | Agent | Model |
 |---|---|
 | `light` | `nemotron-3.5-lightning-free` |
-| `standard` (default) | `mimo-v2.6-flash-free` |
+| `standard` (default) | `nemotron-3.5-lightning-free` |
 | `heavy` | `deepseek-v4.1-flash-free` |
 | `extreme` | `big-pickle` |
+
+## Benchmark
+
+Run `run.bat` and choose **3** (or `run.bat bench`; on Linux `python3 -m opencode_admin.bench`). It:
+
+1. Lists the free models (`opencode models`: ids ending in `-free`, plus `big-pickle`). Paid models are never tested.
+2. Sends each one a tiny prompt with `opencode run --model` (2 at a time, 120 s limit) and logs `ok`, `error`, `timeout` or `empty` with the seconds to `.analysis/_opencode_tests.csv` (ignored by Git).
+3. Groups every model into a tier by name and size (`opencode_admin/tiers.py`, the rules OmniRouteService uses): score 90+ `extreme`, 78+ `heavy`, 55+ `standard`, 30+ `light`. Below 30 gets no tier.
+4. Asks **Set each tier's agent to its best working model?** Yes sets each agent's `model` in `opencode.json` to the highest-scoring working model of its group (fastest on a tie). A tier with no working model keeps its old model.
+
+Nothing is disabled or removed: a failing model stays listed and is retested next run. It does not test tool calls. It sends real requests, so it uses free-model quota. The page runs the same benchmark from **Models and tiers**.
 
 Free models change often. Edit `opencode.json` when one goes away. The tier choice is a first guess and is not benchmarked.
 

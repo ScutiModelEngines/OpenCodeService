@@ -1,0 +1,314 @@
+"""The admin web app and the key-protected chat API. One process, one SQLite file."""
+import asyncio
+import hmac
+import json
+import logging
+import secrets
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from . import bench, security
+from .runner import TIERS, Runner, flatten, write_config
+from .store import Store
+
+log = logging.getLogger("opencode_admin")
+WEB = Path(__file__).resolve().parent.parent / "web"
+COOKIE = "oc_session"
+MAX_FAILS, LOCK_S = 5, 30
+
+
+def reply(data, status: int = 200) -> JSONResponse:
+    return JSONResponse(data, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def fail(message: str, status: int) -> JSONResponse:
+    return reply({"error": message}, status)
+
+
+class Admin:
+    """Holds the shared state and the route handlers."""
+
+    def __init__(self, store: Store, runner: Runner, data: Path, home: Path, seed: dict[str, str], owner: str | None = None):
+        self.store, self.runner, self.data, self.home, self.seed, self.owner = store, runner, data, home, seed, owner
+        self.secret = security.load_secret(data / "secret.key")
+        self.setup_code = ""
+        self.slots = asyncio.Semaphore(2)
+        self.slot_size = 2
+        self.fails: dict[str, tuple[int, float]] = {}
+        self.job = {"running": False, "done": 0, "total": 0}
+
+    # ---- state ----
+    async def start(self) -> None:
+        await self.store.open()  # opened here so the connection lives in the server's event loop
+        if not await self.store.get("password_hash"):
+            self.setup_code = secrets.token_hex(4)
+            log.warning("FIRST RUN: open the page and enter setup code %s", self.setup_code)
+        await self.sync_config()
+        await self.runner.refresh_models()
+        await self.resize()
+
+    async def tiers(self) -> dict[str, str]:
+        saved = await self.store.get("tiers") or {}
+        return {t: saved.get(t) or self.seed.get(t, "") for t in TIERS}
+
+    async def sync_config(self) -> None:
+        write_config(self.home, {t: m for t, m in (await self.tiers()).items() if m}, self.owner)
+        await self.runner.reload()
+
+    async def resize(self) -> None:
+        size = max(1, min(8, int(await self.store.get("parallel"))))
+        if size != self.slot_size:
+            self.slots, self.slot_size = asyncio.Semaphore(size), size
+
+    async def complete(self, model: str, messages: list[dict]) -> tuple[str, str, float]:
+        async with self.slots:
+            return await self.runner.ask(model, flatten(messages), float(await self.store.get("timeout_s")))
+
+    # ---- auth ----
+    def authed(self, request: Request) -> bool:
+        token = request.cookies.get(COOKIE, "")
+        return bool(token) and security.check_session(self.secret, token)
+
+    async def guard(self, request: Request) -> JSONResponse | None:
+        if not self.authed(request):
+            return fail("sign in first", 401)
+        if request.method != "GET" and not request.headers.get("content-type", "").startswith("application/json"):
+            return fail("JSON only", 415)  # a cross-site form cannot send this, so it doubles as CSRF protection
+        return None
+
+    def session(self, request: Request, response: Response) -> Response:
+        response.set_cookie(COOKIE, security.make_session(self.secret), max_age=security.SESSION_TTL, httponly=True,
+                            samesite="lax", secure=request.url.scheme == "https", path="/")
+        return response
+
+    async def state(self, request: Request):
+        return reply({"setup": bool(self.setup_code), "authed": self.authed(request)})
+
+    async def setup(self, request: Request):
+        body = await request.json()
+        if not self.setup_code or not hmac.compare_digest(str(body.get("code", "")), self.setup_code):
+            return fail("wrong setup code", 403)
+        password = str(body.get("password", ""))
+        if len(password) < 8:
+            return fail("password needs at least 8 characters", 400)
+        await self.store.put("password_hash", await asyncio.to_thread(security.hash_password, password))
+        self.setup_code = ""
+        return self.session(request, reply({"ok": True}))
+
+    async def login(self, request: Request):
+        ip = request.client.host if request.client else "?"
+        count, until = self.fails.get(ip, (0, 0.0))
+        if count >= MAX_FAILS and time.time() < until:
+            return fail(f"too many tries, wait {int(until - time.time())} s", 429)
+        stored = await self.store.get("password_hash")
+        body = await request.json()
+        if not stored or not await asyncio.to_thread(security.verify_password, str(body.get("password", "")), stored):
+            self.fails[ip] = (count + 1, time.time() + LOCK_S)
+            return fail("wrong password", 401)
+        self.fails.pop(ip, None)
+        return self.session(request, reply({"ok": True}))
+
+    async def logout(self, request: Request):
+        response = reply({"ok": True})
+        response.delete_cookie(COOKIE, path="/")
+        return response
+
+    async def password(self, request: Request):
+        if denied := await self.guard(request):
+            return denied
+        body = await request.json()
+        stored = await self.store.get("password_hash")
+        if not await asyncio.to_thread(security.verify_password, str(body.get("current", "")), stored):
+            return fail("current password is wrong", 403)
+        new = str(body.get("password", ""))
+        if len(new) < 8:
+            return fail("password needs at least 8 characters", 400)
+        await self.store.put("password_hash", await asyncio.to_thread(security.hash_password, new))
+        return reply({"ok": True})
+
+    # ---- admin api ----
+    async def playground(self, request: Request):
+        if denied := await self.guard(request):
+            return denied
+        body = await request.json()
+        try:
+            status, text, seconds = await self.complete(str(body.get("model", "")), [{"role": "user", "content": str(body.get("prompt", ""))}])
+        except ValueError as error:
+            return fail(str(error), 400)
+        return reply({"status": status, "text": text, "seconds": seconds})
+
+    async def keys(self, request: Request):
+        if denied := await self.guard(request):
+            return denied
+        if request.method == "POST":
+            name = str((await request.json()).get("name", "")).strip()[:64]
+            if not name:
+                return fail("name the key", 400)
+            key, prefix, digest = security.new_api_key()
+            await self.store.add_key(name, prefix, digest)
+            return reply({"key": key})  # shown once: only the hash is kept
+        return reply(await self.store.keys())
+
+    async def revoke(self, request: Request):
+        if denied := await self.guard(request):
+            return denied
+        await self.store.revoke_key(int(request.path_params["id"]))
+        return reply({"ok": True})
+
+    async def models(self, request: Request):
+        if denied := await self.guard(request):
+            return denied
+        if request.query_params.get("refresh"):
+            await self.runner.refresh_models()
+        tests = await self.store.tests()
+        rows = []
+        for model in self.runner.models:
+            t = tests.get(model, {})
+            score = t.get("score") or bench.intel(model.split("/", 1)[-1].lower())[0]
+            rows.append({"id": model, "tier": t.get("tier") or bench.tier_of(score), "score": score, "status": t.get("status", ""),
+                         "seconds": t.get("seconds"), "detail": t.get("detail", ""), "tested_at": t.get("tested_at", "")})
+        return reply({"models": rows, "tiers": await self.tiers(), "job": self.job})
+
+    async def run_bench(self, request: Request):
+        if denied := await self.guard(request):
+            return denied
+        if self.job["running"]:
+            return fail("a benchmark is already running", 409)
+        models = list(self.runner.models)
+        if not models:
+            return fail("no free models found", 409)
+        self.job.update(running=True, done=0, total=len(models))
+        asyncio.create_task(self.bench_task(models))
+        return reply({"ok": True})
+
+    async def bench_task(self, models: list[str]) -> None:
+        def progress(row: dict, done: int, total: int) -> None:
+            self.job["done"] = done
+
+        try:
+            rows = await bench.run_all(self.runner, models, int(await self.store.get("parallel")),
+                                       float(await self.store.get("timeout_s")), progress)
+            await self.store.save_tests(rows)
+        except Exception:
+            log.exception("benchmark failed")
+        finally:
+            self.job["running"] = False
+
+    async def set_tiers(self, request: Request):
+        """Save the tier -> model map. `apply: true` takes the best working model of each tier from the last test."""
+        if denied := await self.guard(request):
+            return denied
+        body = await request.json()
+        tiers = await self.tiers()
+        if body.get("apply"):
+            tiers.update(bench.best_per_tier(list((await self.store.tests()).values())))
+        else:
+            for tier, model in (body.get("tiers") or {}).items():
+                if tier in TIERS and model in self.runner.models:
+                    tiers[tier] = model
+        await self.store.put("tiers", tiers)
+        await self.sync_config()
+        return reply(tiers)
+
+    async def settings(self, request: Request):
+        if denied := await self.guard(request):
+            return denied
+        if request.method == "PUT":
+            body = await request.json()
+            try:
+                timeout, parallel = int(body["timeout_s"]), int(body["parallel"])
+            except (KeyError, ValueError, TypeError):
+                return fail("timeout and parallel must be numbers", 400)
+            default = str(body.get("default_model", ""))
+            if not 10 <= timeout <= 600 or not 1 <= parallel <= 8:
+                return fail("timeout 10-600 s, parallel 1-8", 400)
+            if default not in TIERS and default not in self.runner.models:
+                return fail("default model is not a tier or a free model", 400)
+            for key, value in (("timeout_s", timeout), ("parallel", parallel), ("default_model", default)):
+                await self.store.put(key, value)
+            await self.resize()
+        return reply({k: await self.store.get(k) for k in ("timeout_s", "parallel", "default_model")})
+
+    # ---- public chat api (Bearer key) ----
+    async def v1_models(self, request: Request):
+        if denied := await self.api_auth(request):
+            return denied
+        ids = TIERS + self.runner.models
+        return JSONResponse({"object": "list", "data": [{"id": i, "object": "model", "owned_by": "opencode"} for i in ids]})
+
+    async def v1_chat(self, request: Request):
+        if denied := await self.api_auth(request):
+            return denied
+        try:
+            body = await request.json()
+            messages = body["messages"]
+            assert isinstance(messages, list) and messages
+        except (ValueError, KeyError, AssertionError):
+            return self.api_error("body needs a non-empty messages list", 400)
+        if body.get("stream"):
+            return self.api_error("stream is not supported", 400)
+        model = str(body.get("model") or await self.store.get("default_model"))
+        try:
+            status, text, _ = await self.complete(model, messages)
+        except ValueError as error:
+            return self.api_error(str(error), 400)
+        if status != "ok":
+            return self.api_error(f"model {status}: {text[:200]}", 504 if status == "timeout" else 502)
+        return JSONResponse({"id": "chatcmpl-" + secrets.token_hex(8), "object": "chat.completion", "created": int(time.time()), "model": model,
+                             "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}]})
+
+    def api_error(self, message: str, status: int) -> JSONResponse:
+        return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status_code=status)
+
+    async def api_auth(self, request: Request) -> JSONResponse | None:
+        header = request.headers.get("authorization", "")
+        key = header[7:] if header.lower().startswith("bearer ") else ""
+        if not key or not await self.store.use_key(security.hash_key(key)):
+            return self.api_error("invalid API key", 401)
+        return None
+
+
+def create_app(admin: Admin) -> Starlette:
+    async def health(request: Request):
+        return PlainOk()
+
+    async def index(request: Request):
+        return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-store"})
+
+    routes = [
+        Route("/health", health),
+        Route("/", index),
+        Route("/api/state", admin.state),
+        Route("/api/setup", admin.setup, methods=["POST"]),
+        Route("/api/login", admin.login, methods=["POST"]),
+        Route("/api/logout", admin.logout, methods=["POST"]),
+        Route("/api/password", admin.password, methods=["POST"]),
+        Route("/api/playground", admin.playground, methods=["POST"]),
+        Route("/api/keys", admin.keys, methods=["GET", "POST"]),
+        Route("/api/keys/{id:int}", admin.revoke, methods=["DELETE"]),
+        Route("/api/models", admin.models),
+        Route("/api/bench", admin.run_bench, methods=["POST"]),
+        Route("/api/tiers", admin.set_tiers, methods=["PUT"]),
+        Route("/api/settings", admin.settings, methods=["GET", "PUT"]),
+        Route("/v1/models", admin.v1_models),
+        Route("/v1/chat/completions", admin.v1_chat, methods=["POST"]),
+        Mount("/static", StaticFiles(directory=WEB), name="static"),
+    ]
+    @asynccontextmanager
+    async def lifespan(app):
+        await admin.start()
+        yield
+        await admin.store.close()
+
+    return Starlette(routes=routes, lifespan=lifespan)
+
+
+def PlainOk() -> Response:
+    return Response("ok", media_type="text/plain")

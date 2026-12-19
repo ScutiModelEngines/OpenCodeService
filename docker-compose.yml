@@ -1,0 +1,11 @@
+services:
+  admin:
+    build: .
+    container_name: opencode-admin
+    restart: unless-stopped
+    ports:
+      - "${SERVICE_BIND:-0.0.0.0}:${SERVICE_PORT:-29655}:8080"
+    volumes:
+      - ./data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

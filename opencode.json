@@ -10,7 +10,7 @@
     "standard": {
       "description": "Chat, summaries, simple code",
       "mode": "primary",
-      "model": "opencode/mimo-v2.6-flash-free"
+      "model": "opencode/nemotron-3.5-lightning-free"
     },
     "heavy": {
       "description": "Coding and tool use",

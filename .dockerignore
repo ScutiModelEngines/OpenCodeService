@@ -1,0 +1,8 @@
+.env
+.git
+data/
+workspace/
+.analysis/
+__pycache__/
+.venv/
+tests/

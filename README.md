@@ -4,7 +4,7 @@ Installs the official [OpenCode](https://opencode.ai/docs/) CLI on this PC. CLI 
 
 It is not an API for other apps. OpenCode limits free chat models to its own client ([docs](https://opencode.ai/docs/zen/), [terms](https://opencode.ai/legal/terms-of-service)).
 
-## Install
+## Install on Windows
 
 Run `run.bat`:
 
@@ -12,6 +12,10 @@ Run `run.bat`:
 2. **Copy tier config**: puts `opencode.json` in `%USERPROFILE%\.config\opencode`. An existing file is kept; merge by hand.
 
 Then run `opencode` in a project folder and connect your account.
+
+## Install on Linux
+
+Run `./install.sh`. It runs the official install script from opencode.ai (no Node needed), then copies `opencode.json` to `~/.config/opencode`. An existing file is kept. Update the server copy with `git pull`.
 
 ## Tiers
 

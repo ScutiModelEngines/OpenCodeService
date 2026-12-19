@@ -1,6 +1,6 @@
 # OpenCodeService
 
-The official OpenCode web app in Docker on port **29655**. Configuration plus a small sign-in page.
+Installs the official OpenCode **CLI** only, via `run.bat`. No web app, no Docker, no port.
 
 ## Agent instructions
 
@@ -8,10 +8,8 @@ Edit `AGENTS.md`; `CLAUDE.md` only imports it through `@AGENTS.md`.
 
 ## Rules
 
-- Run the official image unmodified.
-- `Caddyfile` and `login.html` are a sign-in gate only: OpenCode still checks the password. Keep it that way.
+- CLI only. Do not add the web app, a gate, Docker or a server.
+- Install with pnpm (`pnpm add -g opencode-ai`), never npm.
 - Do not add an API or proxy that exposes OpenCode free models to other apps, client imitation, or rotation or fallback across free models.
 - Never read or print `.env` or `data/`.
-- `.env` holds startup values only. `OPENCODE_PASSWORD` is secret.
-- Tiers live in `opencode.json`.
-- The image has no documented base path. Register it in ServiceHub with `new_tab`. `GET /health` returns 200 without sign-in on `2.4.5` (undocumented).
+- Tiers live in `opencode.json`. `run.bat` copies it to `%USERPROFILE%\.config\opencode` and never overwrites an existing file.

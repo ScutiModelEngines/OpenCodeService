@@ -1,30 +1,41 @@
 @echo off
-rem OpenCodeService menu. The service runs from docker-compose.yml on the ZimaOS server.
+rem OpenCodeService menu. Installs the OpenCode CLI on this PC with pnpm.
 cd /d "%~dp0"
-set HOST=lex@scutiserver1.local
-set DEST=/media/ZimaOS-HD/Apps/ModelEngines/OpenCodeService
-if /i "%~1"=="deploy" goto deploy
+if /i "%~1"=="install" goto install
+if /i "%~1"=="config" goto config
 
 :menu
 echo.
-echo OpenCodeService
+echo OpenCodeService (CLI only)
 echo.
-echo   1  Deploy ^(copy files to the server, starts nothing^)
+echo   1  Install or update the OpenCode CLI
+echo   2  Copy tier config to %%USERPROFILE%%\.config\opencode
 echo   Q  Quit
 echo.
-choice /c 1Q /n /m "What do you want to do? "
-if errorlevel 2 exit /b 0
+choice /c 12Q /n /m "What do you want to do? "
+if errorlevel 3 exit /b 0
+if errorlevel 2 goto config
+goto install
 
-:deploy
-echo Copying OpenCodeService to %HOST%:%DEST% ...
-ssh %HOST% "mkdir -p %DEST%" || goto fail
-rem Files are listed by name so the server's .env, data and workspace are never overwritten.
-scp docker-compose.yml opencode.json Caddyfile login.html .env.example .gitignore README.md AGENTS.md CLAUDE.md run.bat %HOST%:%DEST%/ || goto fail
-echo Done.
+:install
+where pnpm >nul 2>&1 || (echo pnpm not found. Install pnpm first. & pause & exit /b 1)
+call pnpm add -g opencode-ai@latest || goto fail
+call opencode --version
+pause
+exit /b 0
+
+:config
+set CFG=%USERPROFILE%\.config\opencode
+if not exist "%CFG%" mkdir "%CFG%"
+if exist "%CFG%\opencode.json" (
+  echo %CFG%\opencode.json exists. Not overwritten. Merge opencode.json by hand.
+) else (
+  copy opencode.json "%CFG%\opencode.json" >nul && echo Copied.
+)
 pause
 exit /b 0
 
 :fail
-echo Copy failed.
+echo Install failed.
 pause
 exit /b 1

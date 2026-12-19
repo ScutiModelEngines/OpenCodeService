@@ -91,3 +91,16 @@ def test_admin_flow(tmp_path):
         client.delete("/api/keys/1", headers=json_header)
         assert call(key).status_code == 401  # revoked
         assert client.put("/api/tiers", json={"tiers": {"light": "opencode/paid"}}).json()["light"] == "opencode/a-free"  # not a free model: ignored
+
+
+def test_zen_key(tmp_path):
+    runner = FakeRunner()
+    admin = Admin(Store(str(tmp_path / "db")), runner, tmp_path, tmp_path / "home", {})
+    with TestClient(create_app(admin)) as client:
+        assert client.put("/api/zen", json={"key": "abcdefghij"}).status_code == 401
+        client.post("/api/setup", json={"code": admin.setup_code, "password": "longenough"})
+        assert client.put("/api/zen", json={"key": "short"}).status_code == 400
+        done = client.put("/api/zen", json={"key": "abcdefghij"}).json()
+        assert done == {"connected": True, "tail": "ghij"} and runner._env()["OPENCODE_API_KEY"] == "abcdefghij"
+        assert (tmp_path / "zen.key").read_text() == "abcdefghij" and "abcdefghij" not in client.get("/api/zen").text
+        assert client.delete("/api/zen", headers={"Content-Type": "application/json"}).json()["connected"] is False and not (tmp_path / "zen.key").exists()

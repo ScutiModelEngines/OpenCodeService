@@ -51,10 +51,14 @@ class Runner:
         self.binary = binary or shutil.which("opencode") or str(Path.home() / ".opencode" / "bin" / "opencode")
         self.user, self.home, self.agent = user, home, agent
         self.models: list[str] = []
+        self.zen_key = ""  # OpenCode Zen API key; reaches the CLI only as an environment variable
 
     def _env(self) -> dict:
         keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TERM")}
-        return {**keep, "HOME": str(self.home)} if self.home else dict(os.environ)
+        env = {**keep, "HOME": str(self.home)} if self.home else dict(os.environ)
+        if self.zen_key:
+            env["OPENCODE_API_KEY"] = self.zen_key
+        return env
 
     async def cli(self, *args: str, timeout: float = 120) -> tuple[int, str]:
         extra = {"user": self.user, "group": self.user} if self.user and os.name == "posix" and os.geteuid() == 0 else {}

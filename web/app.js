@@ -191,7 +191,7 @@ async function models(view) {
       <select data-tier="${t}" aria-label="Model for ${t}"><option value="">(none)</option>${[...new Set([...rows.map((m) => m.id), tiers[t]].filter(Boolean))].map((id) => `<option value="${esc(id)}"${tiers[t] === id ? " selected" : ""}>${esc(id.replace("opencode/", ""))}</option>`).join("")}</select>
       <p class="muted small">Group</p><ul>${groups[t].map((m) => `<li>${esc(m.id.replace("opencode/", ""))} ${statusBadge(m.status)}</li>`).join("") || '<li class="muted">none</li>'}</ul></div>`).join("")}</div>
     <ul class="list"><li class="item head"><span>Model</span><span>Tier</span><span class="hide-s">Score</span><span class="hide-s">Seconds</span><span>Result</span></li>
-    ${rows.map((m) => `<li class="item"><b title="${esc(m.detail)}">${esc(m.id.replace("opencode/", ""))}</b><span>${esc(m.tier || "none")}</span><span class="hide-s">${m.score}</span><span class="hide-s">${m.seconds ?? ""}</span>${statusBadge(m.status)}</li>`).join("") || '<li class="item"><span class="muted">No free models found. Check that the CLI works in the container.</span></li>'}</ul></div>`;
+    ${rows.map((m) => `<li class="item"><span><b>${esc(m.id.replace("opencode/", ""))}</b>${m.detail ? `<small class="muted" style="display:block;font-weight:400;overflow-wrap:anywhere">${esc(m.detail)}</small>` : ""}</span><span>${esc(m.tier || "none")}</span><span class="hide-s">${m.score}</span><span class="hide-s">${m.seconds ?? ""}</span>${statusBadge(m.status)}</li>`).join("") || '<li class="item"><span class="muted">No free models found. Check that the CLI works in the container.</span></li>'}</ul></div>`;
   view.querySelectorAll("select[data-tier]").forEach((s) => (s.onchange = async () => { try { await api("tiers", "PUT", { tiers: { [s.dataset.tier]: s.value } }); toast("Saved"); route(); } catch (e) { toast(e.message); } }));
   $("mr").onclick = () => busy($("mr"), async () => { await api("models?refresh=1"); route(); });
   $("ma").onclick = () => busy($("ma"), async () => { await api("tiers", "PUT", { apply: true }); toast("Tiers set to the best working models"); route(); });
@@ -209,8 +209,13 @@ async function models(view) {
 }
 
 async function settings(view) {
-  const [s, { models: rows, tiers }] = await Promise.all([api("settings"), api("models")]);
+  const [s, { models: rows, tiers }, zen] = await Promise.all([api("settings"), api("models"), api("zen")]);
   view.innerHTML = `<div class="page"><header><h2>Settings</h2></header><div class="split">
+    <form id="zf" class="panel"><h3>OpenCode Zen</h3>
+      <p class="muted small">${zen.connected ? `Connected, key ending ${esc(zen.tail)}.` : "Not connected. Free models share a small limit without a key."} Only free models are ever used.</p>
+      <input type="text" name="username" value="zen" autocomplete="username" hidden>
+      <label class="field">API key<input name="key" type="password" autocomplete="new-password" placeholder="${zen.connected ? "Paste a new key to replace it" : "Paste your Zen API key"}" required></label>
+      <div class="row end">${zen.connected ? '<button id="zd" class="pill" type="button"><span>Disconnect</span></button>' : ""}<button id="zs" class="pill primary" type="submit"><span>${zen.connected ? "Replace key" : "Connect"}</span></button></div></form>
     <form id="sf" class="panel"><h3>Service</h3>
       <label class="field">Default model for API calls without a model<select name="default_model">${modelOptions(rows, tiers, s.default_model)}</select></label>
       <label class="field">Time limit per prompt (seconds)<input name="timeout_s" type="number" min="10" max="600" inputmode="numeric" value="${s.timeout_s}"></label>
@@ -223,6 +228,8 @@ async function settings(view) {
       <label class="field">New password<input name="password" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" required></label>
       <div class="row end"><button id="sp" class="pill primary" type="submit"><span>Change password</span></button>
       <button id="so" class="pill" type="button"><span>Log out</span></button></div></form></div></div>`;
+  $("zf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("zs"), async () => { await api("zen", "PUT", { key: f.get("key") }); toast("Zen connected"); settings(view); }); };
+  if ($("zd")) $("zd").onclick = () => busy($("zd"), async () => { await api("zen", "DELETE"); toast("Zen disconnected"); settings(view); });
   $("sf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("ss"), async () => { await api("settings", "PUT", Object.fromEntries(f)); toast("Saved"); }); };
   $("pwf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("sp"), async () => { await api("password", "POST", { current: f.get("current"), password: f.get("password") }); e.target.reset(); toast("Password changed"); }); };
   $("so").onclick = async () => { await api("logout", "POST", {}); start(); };

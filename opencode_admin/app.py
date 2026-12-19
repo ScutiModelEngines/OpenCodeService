@@ -39,6 +39,7 @@ class Admin:
         self.store, self.runner, self.data, self.home, self.seed, self.owner = store, runner, data, home, seed, owner
         self.secret = security.load_secret(data / "secret.key")
         self.setup_code = ""
+        self.zen_file = data / "zen.key"  # /data is root-only; the key never goes into the database or a config file
         self.slots = asyncio.Semaphore(2)
         self.slot_size = 2
         self.fails: dict[str, tuple[int, float]] = {}
@@ -50,6 +51,7 @@ class Admin:
         if not await self.store.get("password_hash"):
             self.setup_code = secrets.token_hex(4)
             log.warning("FIRST RUN: open the page and enter setup code %s", self.setup_code)
+        self.runner.zen_key = self.zen_file.read_text().strip() if self.zen_file.exists() else ""
         await self.sync_config()
         await self.runner.refresh_models()
         await self.resize()
@@ -236,6 +238,31 @@ class Admin:
             await self.resize()
         return reply({k: await self.store.get(k) for k in ("timeout_s", "parallel", "default_model")})
 
+    async def zen(self, request: Request):
+        """GET: connection state. PUT {key}: save and test the key. DELETE: disconnect."""
+        if denied := await self.guard(request):
+            return denied
+        if request.method == "PUT":
+            key = str((await request.json()).get("key", "")).strip()
+            if not 8 <= len(key) <= 300 or any(c.isspace() for c in key):
+                return fail("that does not look like an API key", 400)
+            old = self.runner.zen_key
+            self.runner.zen_key = key
+            await self.runner.refresh_models()
+            status, text, _ = await self.runner.ask("standard", "Reply with ok.", 60)
+            if status != "ok":  # a wrong key must not replace a working one
+                self.runner.zen_key = old
+                await self.runner.refresh_models()
+                return fail(f"test prompt failed: {' '.join(text.split())[-200:] or status}", 400)
+            self.zen_file.touch(mode=0o600)
+            self.zen_file.write_text(key)
+        elif request.method == "DELETE":
+            self.zen_file.unlink(missing_ok=True)
+            self.runner.zen_key = ""
+            await self.runner.refresh_models()
+        key = self.runner.zen_key
+        return reply({"connected": bool(key), "tail": key[-4:] if key else ""})
+
     # ---- public chat api (Bearer key) ----
     async def v1_models(self, request: Request):
         if denied := await self.api_auth(request):
@@ -297,6 +324,7 @@ def create_app(admin: Admin) -> Starlette:
         Route("/api/bench", admin.run_bench, methods=["POST"]),
         Route("/api/tiers", admin.set_tiers, methods=["PUT"]),
         Route("/api/settings", admin.settings, methods=["GET", "PUT"]),
+        Route("/api/zen", admin.zen, methods=["GET", "PUT", "DELETE"]),
         Route("/v1/models", admin.v1_models),
         Route("/v1/chat/completions", admin.v1_chat, methods=["POST"]),
         Mount("/static", StaticFiles(directory=WEB), name="static"),

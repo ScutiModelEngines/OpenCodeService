@@ -2,12 +2,14 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
 
 TIERS = ["light", "standard", "heavy", "extreme"]
 CHAT_AGENT = "chat"  # an agent that may not use tools: a prompt cannot make it read files or run commands
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 FREE_EXTRA = {"big-pickle"}  # free models whose id does not end in -free
 DENY_ALL = [{"action": "*", "resource": "*", "effect": "deny"}]
 
@@ -51,14 +53,11 @@ class Runner:
         self.binary = binary or shutil.which("opencode") or str(Path.home() / ".opencode" / "bin" / "opencode")
         self.user, self.home, self.agent = user, home, agent
         self.models: list[str] = []
-        self.zen_key = ""  # OpenCode Zen API key; reaches the CLI only as an environment variable
+        self.zen_key = ""  # the saved OpenCode Zen key; the CLI keeps its own copy through `auth login`
 
     def _env(self) -> dict:
         keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TERM")}
-        env = {**keep, "HOME": str(self.home)} if self.home else dict(os.environ)
-        if self.zen_key:
-            env["OPENCODE_API_KEY"] = self.zen_key
-        return env
+        return {**keep, "HOME": str(self.home)} if self.home else dict(os.environ)
 
     async def cli(self, *args: str, timeout: float = 120) -> tuple[int, str]:
         extra = {"user": self.user, "group": self.user} if self.user and os.name == "posix" and os.geteuid() == 0 else {}
@@ -73,7 +72,19 @@ class Runner:
         except TimeoutError:
             proc.kill()
             return -1, f"no reply in {timeout:g}s"
-        return proc.returncode, out.decode(errors="replace").strip()
+        return proc.returncode, ANSI.sub("", out.decode(errors="replace")).strip()
+
+    async def zen_login(self, key: str) -> tuple[bool, str]:
+        """Store a Zen API key in the CLI. The form field name differs between versions, so try each."""
+        text = ""
+        for field in ("key", "apiKey"):
+            code, text = await self.cli("auth", "login", "opencode", "--method", "key", "--answer", f"{field}={key}", timeout=60)
+            if code == 0 and "Unknown form field" not in text:
+                return True, text
+        return False, text
+
+    async def zen_logout(self) -> None:
+        await self.cli("auth", "logout", "opencode", timeout=60)
 
     async def refresh_models(self) -> list[str]:
         code, text = await self.cli("models", timeout=60)

@@ -51,7 +51,10 @@ class Admin:
         if not await self.store.get("password_hash"):
             self.setup_code = secrets.token_hex(4)
             log.warning("FIRST RUN: open the page and enter setup code %s", self.setup_code)
-        self.runner.zen_key = self.zen_file.read_text().strip() if self.zen_file.exists() else ""
+        if self.zen_file.exists():  # /home/oc is wiped on every rebuild, so log in again from the saved key
+            key = self.zen_file.read_text().strip()
+            if key and (await self.runner.zen_login(key))[0]:
+                self.runner.zen_key = key
         await self.sync_config()
         await self.runner.refresh_models()
         await self.resize()
@@ -247,18 +250,23 @@ class Admin:
             if not 8 <= len(key) <= 300 or any(c.isspace() for c in key):
                 return fail("that does not look like an API key", 400)
             old = self.runner.zen_key
+            logged, text = await self.runner.zen_login(key)
+            if logged:
+                status, text, _ = await self.runner.ask("standard", "Reply with ok.", 60)
+            if not logged or status != "ok":  # a wrong key must not replace a working one
+                if old:
+                    await self.runner.zen_login(old)
+                else:
+                    await self.runner.zen_logout()
+                return fail(f"Zen key failed: {' '.join(text.split())[-200:] or 'no reply'}", 400)
             self.runner.zen_key = key
             await self.runner.refresh_models()
-            status, text, _ = await self.runner.ask("standard", "Reply with ok.", 60)
-            if status != "ok":  # a wrong key must not replace a working one
-                self.runner.zen_key = old
-                await self.runner.refresh_models()
-                return fail(f"test prompt failed: {' '.join(text.split())[-200:] or status}", 400)
             self.zen_file.touch(mode=0o600)
             self.zen_file.write_text(key)
         elif request.method == "DELETE":
             self.zen_file.unlink(missing_ok=True)
             self.runner.zen_key = ""
+            await self.runner.zen_logout()
             await self.runner.refresh_models()
         key = self.runner.zen_key
         return reply({"connected": bool(key), "tail": key[-4:] if key else ""})

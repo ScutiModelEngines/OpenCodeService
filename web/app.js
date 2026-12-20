@@ -11,6 +11,7 @@ const ICONS = {
 };
 const PAGES = [["playground", "Playground"], ["keys", "API keys"], ["models", "Models and tiers"], ["vpn", "VPN"], ["settings", "Settings"]];
 let pollTimer = null;
+let quotaDeadline = 0, quotaTickTimer = null, quotaPollTimer = null, quotaRequest = 0, quotaSyncing = false;
 
 async function api(path, method = "GET", body) {
   const res = await fetch("api/" + path, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -26,6 +27,59 @@ function toast(text) {
   t.classList.add("show");
   clearTimeout(toast.t);
   toast.t = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+// ---- quota countdown ----
+function renderQuota() {
+  if (!quotaDeadline) return;
+  const seconds = Math.max(0, Math.ceil((quotaDeadline - performance.now()) / 1000));
+  if (!seconds) {
+    quotaDeadline = 0;
+    $("quota-label").textContent = "Quota cooldown expired";
+    $("quota-countdown").hidden = true;
+    $("quota-expiry").hidden = true;
+    return;
+  }
+  const clock = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+  $("quota-countdown").textContent = clock.map(n => String(n).padStart(2, "0")).join(":");
+}
+
+function applyQuota(quota) {
+  const remaining = quota ? quota.expires_at - quota.server_time : 0;
+  if (!(remaining > 0)) {
+    quotaDeadline = 0;
+    $("quota-banner").hidden = true;
+    return;
+  }
+  quotaDeadline = performance.now() + remaining * 1000;
+  const label = quota.reported ? "Quota cooldown" : "Estimated quota cooldown";
+  if ($("quota-label").textContent !== label) $("quota-label").textContent = label;
+  $("quota-countdown").hidden = false;
+  $("quota-expiry").hidden = false;
+  $("quota-expiry").textContent = "Expires " + new Date(quota.expires_at * 1000).toLocaleString();
+  $("quota-banner").hidden = false;
+  renderQuota();
+}
+
+async function refreshQuota(force = false) {
+  if (quotaSyncing && !force) return;
+  quotaSyncing = true;
+  const request = ++quotaRequest;
+  try {
+    const state = await api("state");
+    if (request !== quotaRequest || $("app").hidden) return;
+    if (!state.authed) return showAuth(state.setup);
+    applyQuota(state.quota);
+  } catch { /* keep counting down from the last confirmed expiry */ }
+  finally { if (request === quotaRequest) quotaSyncing = false; }
+}
+
+function stopQuota() {
+  clearInterval(quotaTickTimer);
+  clearInterval(quotaPollTimer);
+  ++quotaRequest;
+  quotaSyncing = false;
+  applyQuota(null);
 }
 
 // A button that starts work keeps its size: the label stays in layout, one spinner sits on top.
@@ -77,6 +131,7 @@ function dialog(html, onSubmit) {
 
 // ---- auth ----
 function showAuth(setup) {
+  stopQuota();
   $("app").hidden = true;
   $("auth").hidden = false;
   $("code-row").hidden = !setup;
@@ -136,6 +191,10 @@ async function start() {
   if (!state.authed) return showAuth(state.setup);
   $("auth").hidden = true;
   $("app").hidden = false;
+  stopQuota();
+  applyQuota(state.quota);
+  quotaTickTimer = setInterval(renderQuota, 1000);
+  quotaPollTimer = setInterval(refreshQuota, 10000);
   buildNav();
   route();
 }
@@ -163,8 +222,9 @@ async function playground(view) {
       $("pr").textContent = r.text || "(no text)";
       $("pr").classList.remove("muted");
       $("pmeta").hidden = false;
-      $("pmeta").textContent = `${r.status} in ${r.seconds}s`;
+      $("pmeta").textContent = r.status === "quota" ? "Quota cooldown" : `${r.status} in ${r.seconds}s`;
       $("pmeta").className = "badge " + (r.status === "ok" ? "ok" : "bad");
+      if (r.status === "quota") void refreshQuota(true);
     });
   };
 }

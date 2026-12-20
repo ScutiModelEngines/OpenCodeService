@@ -45,6 +45,8 @@ textarea{resize:vertical;min-height:128px}
 .bar{position:absolute;left:0;top:0;width:4px;height:24px;border-radius:0 4px 4px 0;background:var(--accent);pointer-events:none;transition:transform .3s var(--ease)}
 .tip{position:fixed;z-index:30;padding:4px 16px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface);font-size:14px;white-space:nowrap;pointer-events:none;opacity:0;transform:translate(-4px,-50%);transition:opacity .12s,transform .12s}.tip.show{opacity:1;transform:translate(0,-50%)}
 .main{display:flex;flex:1;flex-direction:column;min-width:0;margin:0 8px 8px 0;border:1px solid var(--border);border-radius:var(--r-xl);background:var(--surface);overflow:hidden}
+.quota-banner{display:flex;align-items:center;flex:none;flex-wrap:wrap;gap:4px 12px;margin:8px 16px 0;padding:8px 12px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--bg);font-size:14px}
+.quota-banner strong{color:var(--bad);font-variant-numeric:tabular-nums}
 .view{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable;padding:16px}
 .mhead,.tabs{display:none}
 

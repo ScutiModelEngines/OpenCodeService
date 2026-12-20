@@ -180,7 +180,12 @@ class Admin:
         return response
 
     async def state(self, request: Request):
-        return reply({"setup": bool(self.setup_code), "authed": self.authed(request)})
+        authed = self.authed(request)
+        state = {"setup": bool(self.setup_code), "authed": authed}
+        if authed:
+            state["quota"] = {"expires_at": self.runner.quota_until, "server_time": time.time(),
+                              "reported": self.runner.quota_reported}
+        return reply(state)
 
     async def setup(self, request: Request):
         body = await request.json()

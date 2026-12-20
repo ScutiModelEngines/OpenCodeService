@@ -197,6 +197,7 @@ def test_quota_and_warp(tmp_path, monkeypatch):
     runner.stream = Runner.stream.__get__(runner)
     admin = Admin(Store(str(tmp_path / "db")), runner, tmp_path, tmp_path / "home", {})
     with TestClient(create_app(admin)) as client:
+        assert "quota" not in client.get("/api/state").json()
         client.post("/api/setup", json={"code": admin.setup_code, "password": "longenough"})
         key = client.post("/api/keys", json={"name": "test"}).json()["key"]
         client.put("/api/settings", json={"timeout_s": 120, "parallel": 2, "default_model": "standard", "proxy_mode": "warp", "proxy_url": ""})
@@ -210,6 +211,9 @@ def test_quota_and_warp(tmp_path, monkeypatch):
         body = {"model": "standard", "messages": [{"role": "user", "content": "hello"}]}
         assert client.post("/v1/chat/completions", headers=headers, json=body).status_code == 503
         client.portal.call(runner.remember_quota, "Free limit reached, retrying in 2h")
+        quota = client.get("/api/state").json()["quota"]
+        assert quota["expires_at"] == runner.quota_until and quota["reported"] is True
+        assert 7190 <= quota["expires_at"] - quota["server_time"] <= 7200
         for streaming in (False, True):
             response = client.post("/v1/chat/completions", headers=headers, json={**body, "stream": streaming})
             assert response.status_code == 429

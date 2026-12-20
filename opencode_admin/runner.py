@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
 
 TIERS = ["light", "standard", "heavy", "extreme"]
@@ -112,6 +113,104 @@ class Runner:
         if status == "ok" and not reply:
             status = "empty"
         return status, reply, round(time.monotonic() - start, 1)
+
+    async def stream(self, model: str, prompt: str, timeout: float) -> AsyncIterator[str]:
+        """Yield assistant text events from the CLI.
+
+        The pinned CLI emits completed text parts, not live token deltas.
+        Raises ValueError for unknown/paid models and RunnerError on CLI failure
+        or timeout. Kills the child when the generator closes or is cancelled.
+        """
+        flags = self.target(model)  # raises ValueError before starting
+        extra = {"user": self.user, "group": self.user} if self.user and os.name == "posix" and os.geteuid() == 0 else {}
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self.binary, "run", *flags, "--format", "json", prompt,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                stdin=asyncio.subprocess.DEVNULL, env=self._env(), cwd=self.home, **extra)
+        except OSError as error:
+            raise RunnerError("error", str(error))
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+
+        def kill_child():
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+
+        timeout_handle = loop.call_at(deadline, kill_child)
+        try:
+            got_text = False
+            error_text = ""
+            buffer = bytearray()
+            assert proc.stdout is not None
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise RunnerError("timeout", f"timeout after {timeout:g}s")
+                try:
+                    chunk = await asyncio.wait_for(proc.stdout.read(65536), timeout=remaining)
+                except TimeoutError:
+                    raise RunnerError("timeout", f"timeout after {timeout:g}s")
+                buffer.extend(chunk if chunk else b"\n")
+                while (end := buffer.find(b"\n")) >= 0:
+                    if loop.time() >= deadline:
+                        raise RunnerError("timeout", f"timeout after {timeout:g}s")
+                    line = bytes(buffer[:end])
+                    del buffer[:end + 1]
+                    event = _parse_event(line.decode(errors="replace").strip())
+                    if event:
+                        if event.get("type") == "error":
+                            error = event.get("error")
+                            error_text = str(error.get("message") or "CLI error") if isinstance(error, dict) else str(error or "CLI error")
+                        delta = _extract_text(event)
+                        if delta:
+                            got_text = True
+                            yield delta
+                if not chunk:
+                    break
+            try:
+                await asyncio.wait_for(proc.wait(), max(0, deadline - loop.time()))
+            except TimeoutError:
+                raise RunnerError("timeout", f"timeout after {timeout:g}s")
+            if loop.time() >= deadline:
+                raise RunnerError("timeout", f"timeout after {timeout:g}s")
+            if proc.returncode != 0 or error_text:
+                raise RunnerError("error", error_text or f"CLI exited {proc.returncode}")
+            if not got_text:
+                raise RunnerError("empty", "CLI produced no text")
+        finally:
+            timeout_handle.cancel()
+            kill_child()
+
+
+class RunnerError(Exception):
+    """CLI failure. .status is "error", "timeout" or "empty". .text has details."""
+
+    def __init__(self, status: str, text: str = ""):
+        super().__init__(f"Runner error ({status}): {text}" if text else f"Runner error ({status})")
+        self.status = status
+        self.text = text
+
+
+def _parse_event(line: str) -> dict | None:
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    return event if isinstance(event, dict) else None
+
+
+def _extract_text(event: dict) -> str:
+    """Return the assistant text delta in a JSON event, or "". Only text parts carry it."""
+    part = event.get("part")
+    if not isinstance(part, dict) or part.get("type") != "text":
+        return ""
+    text = part.get("text")
+    return text if isinstance(text, str) else ""
 
 
 def write_config(home: Path, tiers: dict[str, str], owner: str | None = None) -> Path:

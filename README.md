@@ -23,7 +23,7 @@ git pull && docker compose up -d --build
 curl http://scutiserver1.local:29655/v1/chat/completions -H "Authorization: Bearer <key>" -H "Content-Type: application/json" -d '{"model":"heavy","messages":[{"role":"user","content":"hi"}]}'
 ```
 
-`model` is `light`, `standard`, `heavy`, `extreme` or a free model id such as `opencode/big-pickle`. Paid models are refused. No streaming. `GET /v1/models` lists what is allowed.
+`model` is `light`, `standard`, `heavy`, `extreme` or a free model id such as `opencode/big-pickle`. Paid models are refused. `stream: true` and `tools` work: the CLI gives whole text parts, so a stream is coarse (usually one content chunk). Tools are emulated: the model is asked to answer with `<tool_call>{...}</tool_call>`, which becomes `tool_calls`; the CLI never runs a tool. With `tools` the reply is held until complete. Quality depends on the model. No token usage in replies. `GET /v1/models` lists what is allowed.
 
 Forgot the password: `docker compose exec admin python -m opencode_admin reset-password`, restart, and use the new setup code from the log.
 

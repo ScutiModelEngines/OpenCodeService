@@ -10,13 +10,14 @@ from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import bench, security
-from .runner import TIERS, Runner, flatten, write_config
+from .runner import TIERS, Runner, RunnerError, write_config
 from .store import Store
+from .toolprompt import parse_reply, render_messages, validate_tools
 
 log = logging.getLogger("opencode_admin")
 WEB = Path(__file__).resolve().parent.parent / "web"
@@ -72,9 +73,81 @@ class Admin:
         if size != self.slot_size:
             self.slots, self.slot_size = asyncio.Semaphore(size), size
 
-    async def complete(self, model: str, messages: list[dict]) -> tuple[str, str, float]:
+    async def complete(self, model: str, messages: list[dict], tools: list[dict] | None = None, tool_choice=None) -> tuple[str, str, float]:
         async with self.slots:
-            return await self.runner.ask(model, flatten(messages), float(await self.store.get("timeout_s")))
+            prompt = render_messages(messages, tools, tool_choice)
+            return await self.runner.ask(model, prompt, float(await self.store.get("timeout_s")))
+
+    # ---- SSE chat chunks ----
+    def _sse(self, data: dict) -> str:
+        return "data: " + json.dumps(data, ensure_ascii=False) + "\n\n"
+
+    def _chat_chunk(self, id_: str, model: str, created: int, delta: dict, finish_reason=None) -> dict:
+        return {"id": id_, "object": "chat.completion.chunk", "created": created, "model": model,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]}
+
+    async def _stream_chat(self, model: str, prompt: str, tools: list[dict] | None, timeout: float):
+        slots = self.slots
+        await slots.acquire()
+        try:
+            iterator = self.runner.stream(model, prompt, timeout)
+            first = await iterator.__anext__()
+        except StopAsyncIteration:
+            first = ""
+        except ValueError as error:
+            slots.release()
+            return self.api_error(str(error), 400)
+        except RunnerError as error:
+            slots.release()
+            return self.api_error(f"model {error.status}: {error.text[:200]}",
+                                  504 if error.status == "timeout" else 502)
+        except BaseException:
+            slots.release()
+            raise
+
+        id_ = "chatcmpl-" + secrets.token_hex(8)
+        created = int(time.time())
+
+        async def gen():
+            try:
+                if tools:
+                    parts = [first] if first else []
+                    try:
+                        async for delta in iterator:
+                            parts.append(delta)
+                    except RunnerError as error:
+                        yield self._sse({"error": {"message": f"model {error.status}: {error.text[:200]}", "type": "invalid_request_error"}})
+                        return
+                    text = "".join(parts)
+                    content, tool_calls = parse_reply(text, tools)
+                    yield self._sse(self._chat_chunk(id_, model, created, {"role": "assistant"}))
+                    if content:
+                        yield self._sse(self._chat_chunk(id_, model, created, {"content": content}))
+                    for index, tc in enumerate(tool_calls):
+                        yield self._sse(self._chat_chunk(id_, model, created, {
+                            "tool_calls": [{"index": index, "id": tc["id"], "type": "function",
+                                            "function": {"name": tc["function"]["name"], "arguments": tc["function"]["arguments"]}}]}))
+                    yield self._sse(self._chat_chunk(id_, model, created, {}, "tool_calls" if tool_calls else "stop"))
+                    yield "data: [DONE]\n\n"
+                else:
+                    yield self._sse(self._chat_chunk(id_, model, created, {"role": "assistant"}))
+                    if first:
+                        yield self._sse(self._chat_chunk(id_, model, created, {"content": first}))
+                    try:
+                        async for delta in iterator:
+                            yield self._sse(self._chat_chunk(id_, model, created, {"content": delta}))
+                    except RunnerError as error:
+                        yield self._sse({"error": {"message": f"model {error.status}: {error.text[:200]}", "type": "invalid_request_error"}})
+                        return
+                    yield self._sse(self._chat_chunk(id_, model, created, {}, "stop"))
+                    yield "data: [DONE]\n\n"
+            finally:
+                try:
+                    await iterator.aclose()
+                finally:
+                    slots.release()
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
 
     # ---- auth ----
     def authed(self, request: Request) -> bool:
@@ -287,15 +360,31 @@ class Admin:
             assert isinstance(messages, list) and messages
         except (ValueError, KeyError, AssertionError):
             return self.api_error("body needs a non-empty messages list", 400)
-        if body.get("stream"):
-            return self.api_error("stream is not supported", 400)
+        stream = body.get("stream")
         model = str(body.get("model") or await self.store.get("default_model"))
+        tools = body.get("tools")
+        tool_choice = body.get("tool_choice")
         try:
-            status, text, _ = await self.complete(model, messages)
+            validate_tools(tools, tool_choice)
+        except ValueError as error:
+            return self.api_error(str(error), 400)
+        prompt = render_messages(messages, tools, tool_choice)
+        timeout = float(await self.store.get("timeout_s"))
+        if stream:
+            return await self._stream_chat(model, prompt, tools if tool_choice != "none" else None, timeout)
+        try:
+            status, text, _ = await self.complete(model, messages, tools, tool_choice)
         except ValueError as error:
             return self.api_error(str(error), 400)
         if status != "ok":
             return self.api_error(f"model {status}: {text[:200]}", 504 if status == "timeout" else 502)
+        if tools and tool_choice != "none":
+            content, tool_calls = parse_reply(text, tools)
+            if tool_calls:
+                return JSONResponse({"id": "chatcmpl-" + secrets.token_hex(8), "object": "chat.completion", "created": int(time.time()), "model": model,
+                                     "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": content or None, "tool_calls": tool_calls}}]})
+            return JSONResponse({"id": "chatcmpl-" + secrets.token_hex(8), "object": "chat.completion", "created": int(time.time()), "model": model,
+                                 "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content or None}}]})
         return JSONResponse({"id": "chatcmpl-" + secrets.token_hex(8), "object": "chat.completion", "created": int(time.time()), "model": model,
                              "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": text}}]})
 

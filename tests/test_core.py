@@ -1,5 +1,6 @@
 """Tests for the logic that could lose or leak something: auth, keys, model choice, reply parsing, the API flow."""
 import asyncio
+import json
 import time
 
 import pytest
@@ -7,7 +8,8 @@ from starlette.testclient import TestClient
 
 from opencode_admin import bench, security
 from opencode_admin.app import Admin, create_app
-from opencode_admin.runner import Runner, agents_config, clean_reply, flatten, is_free
+from opencode_admin import toolprompt
+from opencode_admin.runner import Runner, RunnerError, agents_config, clean_reply, flatten, is_free
 from opencode_admin.store import Store
 
 
@@ -60,6 +62,17 @@ class FakeRunner(Runner):
         self.asked.append(args)
         return 0, "> chat · a-free\nhello" if args[:1] == ("run",) else (0, "")
 
+    async def stream(self, model, prompt, timeout):
+        self.target(model)
+        self.prompts = [*getattr(self, "prompts", []), prompt]
+        for part in self.parts:
+            yield part
+        if self.fail:
+            raise RunnerError("error", "boom")
+
+    parts = ["hel", "lo"]
+    fail = False
+
     async def refresh_models(self):
         return self.models
 
@@ -84,7 +97,10 @@ def test_admin_flow(tmp_path):
         assert call("ocs_bad").status_code == 401
         ok = call(key)
         assert ok.status_code == 200 and ok.json()["choices"][0]["message"]["content"] == "hello"
-        assert call(key, stream=True).status_code == 400
+        streamed = call(key, stream=True)
+        assert streamed.status_code == 200 and streamed.text.endswith('data: [DONE]\n\n')
+        chunks = [json.loads(f[6:]) for f in streamed.text.split('\n\n') if f.startswith('data: {')]
+        assert "".join(c['choices'][0]['delta'].get('content', '') for c in chunks) == 'hello' and chunks[-1]['choices'][0]['finish_reason'] == 'stop'
         assert client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {key}"},
                            json={"model": "opencode/gpt-5", "messages": [{"role": "user", "content": "x"}]}).status_code == 400
         assert client.get("/api/keys").json()[0]["requests"] == 3  # every call with a live key counts, even one refused later
@@ -104,3 +120,52 @@ def test_zen_key(tmp_path):
         assert done == {"connected": True, "tail": "ghij"} and ("auth", "login", "opencode", "--method", "key", "--answer", "key=abcdefghij") in runner.asked
         assert (tmp_path / "zen.key").read_text() == "abcdefghij" and "abcdefghij" not in client.get("/api/zen").text
         assert client.delete("/api/zen", headers={"Content-Type": "application/json"}).json()["connected"] is False and not (tmp_path / "zen.key").exists()
+
+
+TOOLS = [{"type": "function", "function": {"name": "get_time", "description": "time", "parameters": {"type": "object"}}}]
+
+
+def test_toolprompt():
+    messages = [{"role": "user", "content": "hi"}]
+    assert toolprompt.render_messages(messages, None, None) == flatten(messages)
+    prompt = toolprompt.render_messages(messages, TOOLS, "required")
+    assert prompt.startswith("System: ") and "get_time" in prompt and "Call at least one tool" in prompt
+    assert "get_time" not in toolprompt.render_messages(messages, TOOLS, "none")
+    history = [{"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "function": {"name": "get_time", "arguments": "{}"}}]},
+               {"role": "tool", "tool_call_id": "c1", "content": "noon"}]
+    rendered = toolprompt.render_messages(history, TOOLS, None)
+    assert '<tool_call>{"name": "get_time", "arguments": {}}</tool_call>' in rendered and "Tool result (c1): noon" in rendered
+    for bad in ([{"type": "x"}], "no", [TOOLS[0], TOOLS[0]]):
+        with pytest.raises(ValueError):
+            toolprompt.validate_tools(bad, None)
+    with pytest.raises(ValueError):
+        toolprompt.validate_tools(TOOLS, {"type": "function", "function": {"name": "other"}})
+
+
+def test_parse_reply():
+    text = 'ok <tool_call>{"name": "get_time", "arguments": {"tz": "UTC"}}</tool_call> <tool_call>{"name": "nope", "arguments": {}}</tool_call> end'
+    content, calls = toolprompt.parse_reply(text, TOOLS)
+    assert len(calls) == 1 and calls[0]["function"] == {"name": "get_time", "arguments": '{"tz": "UTC"}'} and calls[0]["id"].startswith("call_")
+    assert "nope" in content and "get_time" not in content  # an unknown tool stays text
+    assert toolprompt.parse_reply("<tool_call>{bad", TOOLS) == ("<tool_call>{bad", [])
+
+
+def test_tools_and_stream_api(tmp_path):
+    runner = FakeRunner()
+    runner.parts = ['<tool_call>{"name": "get_time", "arguments": {}}', "</tool_call>"]
+    admin = Admin(Store(str(tmp_path / "db")), runner, tmp_path, tmp_path / "home", {})
+    with TestClient(create_app(admin)) as client:
+        client.post("/api/setup", json={"code": admin.setup_code, "password": "longenough"})
+        auth = {"Authorization": "Bearer " + client.post("/api/keys", json={"name": "app"}).json()["key"]}
+        body = {"model": "opencode/a-free", "messages": [{"role": "user", "content": "time?"}], "tools": TOOLS}
+        post = lambda **kw: client.post("/v1/chat/completions", headers=auth, json={**body, **kw})
+        assert post(tools=[{"type": "x"}]).status_code == 400
+        # tools + stream: the reply is held, then sent as a tool call
+        frames = [json.loads(f[6:]) for f in post(stream=True).text.split("\n\n") if f.startswith("data: {")]
+        call = frames[1]["choices"][0]["delta"]["tool_calls"][0]
+        assert call["function"] == {"name": "get_time", "arguments": "{}"} and frames[-1]["choices"][0]["finish_reason"] == "tool_calls"
+        # error after the first part: an error frame, no [DONE]
+        runner.parts, runner.fail = ["a"], True
+        text = post(stream=True, tools=None).text
+        assert '"error"' in text and "[DONE]" not in text
+        assert admin.slots._value == admin.slot_size  # every slot released

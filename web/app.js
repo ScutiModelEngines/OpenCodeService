@@ -222,13 +222,18 @@ async function models(view) {
 }
 
 async function settings(view) {
-  const [s, { models: rows, tiers }, zen] = await Promise.all([api("settings"), api("models"), api("zen")]);
+  const [s, { models: rows, tiers }, zen, vpn] = await Promise.all([api("settings"), api("models"), api("zen"), api("vpn-key")]);
   view.innerHTML = `<div class="page"><header><h2>Settings</h2></header><div class="split">
     <form id="zf" class="panel"><h3>OpenCode Zen</h3>
       <p class="muted small">${zen.connected ? `Connected, key ending ${esc(zen.tail)}.` : "Not connected. Free models share a small limit without a key."} Only free models are ever used.</p>
       <input type="text" name="username" value="zen" autocomplete="username" hidden>
       <label class="field">API key<input name="key" type="password" autocomplete="new-password" placeholder="${zen.connected ? "Paste a new key to replace it" : "Paste your Zen API key"}" required></label>
       <div class="row end">${zen.connected ? '<button id="zd" class="pill" type="button"><span>Disconnect</span></button>' : ""}<button id="zs" class="pill primary" type="submit"><span>${zen.connected ? "Replace key" : "Connect"}</span></button></div></form>
+    <form id="vf" class="panel"><h3>VPN key (ProtonVPN WireGuard)</h3>
+      <p class="muted small">${vpn.saved ? "A key is saved." : "No key saved."} <a href="https://account.proton.me/u/0/vpn/WireGuard" target="_blank" rel="noopener">Create a free key</a>: pick GNU/Linux, Free server configs, Create, then paste the <span class="mono">PrivateKey</span> value from the file. After saving, run <span class="mono">docker compose --profile vpn up -d --force-recreate gluetun</span>.</p>
+      <input type="text" name="username" value="vpn" autocomplete="username" hidden>
+      <label class="field">Private key<input name="key" type="password" autocomplete="new-password" placeholder="${vpn.saved ? "Paste a new key to replace it" : "Paste the PrivateKey value"}" required></label>
+      <div class="row end">${vpn.saved ? '<button id="vd" class="pill" type="button"><span>Remove</span></button>' : ""}<button id="vs" class="pill primary" type="submit"><span>${vpn.saved ? "Replace key" : "Save key"}</span></button></div></form>
     <form id="sf" class="panel"><h3>Service</h3>
       <label class="field">Default model for API calls without a model<select name="default_model">${modelOptions(rows, tiers, s.default_model)}</select></label>
       <label class="field">Time limit per prompt (seconds)<input name="timeout_s" type="number" min="10" max="600" inputmode="numeric" value="${s.timeout_s}"></label>
@@ -244,6 +249,8 @@ async function settings(view) {
       <div class="row end"><button id="sp" class="pill primary" type="submit"><span>Change password</span></button>
       <button id="so" class="pill" type="button"><span>Log out</span></button></div></form></div></div>`;
   $("zf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("zs"), async () => { await api("zen", "PUT", { key: f.get("key") }); toast("Zen connected"); settings(view); }); };
+  $("vf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("vs"), async () => { await api("vpn-key", "PUT", { key: f.get("key") }); toast("VPN key saved"); settings(view); }); };
+  if ($("vd")) $("vd").onclick = () => busy($("vd"), async () => { await api("vpn-key", "DELETE"); toast("VPN key removed"); settings(view); });
   if ($("zd")) $("zd").onclick = () => busy($("zd"), async () => { await api("zen", "DELETE"); toast("Zen disconnected"); settings(view); });
   $("sf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("ss"), async () => { await api("settings", "PUT", Object.fromEntries(f)); toast("Saved"); }); };
   $("pwf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("sp"), async () => { await api("password", "POST", { current: f.get("current"), password: f.get("password") }); e.target.reset(); toast("Password changed"); }); };

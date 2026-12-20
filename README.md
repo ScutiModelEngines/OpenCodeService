@@ -50,7 +50,7 @@ Run `./install.sh`. It runs the official install script from opencode.ai (no Nod
 
 Routes only the OpenCode CLI's traffic through a `gluetun` container, so opencode.ai sees the VPN's IP.
 
-1. In your Proton account make a WireGuard config for a free server. Save its `PrivateKey` value as the only line of `data/vpn/wireguard_private_key`.
+1. In your Proton account make a WireGuard config for a free server. Paste its `PrivateKey` value into **Settings, VPN key** (it is saved as `data/vpn/wireguard_private_key`, which gluetun reads).
 2. `docker compose --profile vpn up -d`.
 3. In Settings, set **VPN proxy** to `http://gluetun:8888` and save. Empty turns it off.
 4. Change country: set `VPN_COUNTRY` in `.env` (free plan: a few countries only) and run `docker compose --profile vpn up -d --force-recreate gluetun`.

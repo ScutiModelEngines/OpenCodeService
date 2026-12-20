@@ -125,6 +125,17 @@ def test_zen_key(tmp_path):
         assert client.delete("/api/zen", headers={"Content-Type": "application/json"}).json()["connected"] is False and not (tmp_path / "zen.key").exists()
 
 
+def test_vpn_key(tmp_path):
+    admin = Admin(Store(str(tmp_path / "db")), FakeRunner(), tmp_path, tmp_path / "home", {})
+    with TestClient(create_app(admin)) as client:
+        client.post("/api/setup", json={"code": admin.setup_code, "password": "longenough"})
+        assert client.put("/api/vpn-key", json={"key": "nope"}).status_code == 400
+        key = "A" * 43 + "="
+        assert client.put("/api/vpn-key", json={"key": key}).json() == {"saved": True}
+        assert (tmp_path / "vpn" / "wireguard_private_key").read_text() == key and key not in client.get("/api/vpn-key").text
+        assert client.delete("/api/vpn-key", headers={"Content-Type": "application/json"}).json() == {"saved": False}
+
+
 def test_proxy_setting(tmp_path):
     runner = FakeRunner()
     admin = Admin(Store(str(tmp_path / "db")), runner, tmp_path, tmp_path / "home", {})

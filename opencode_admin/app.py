@@ -42,6 +42,7 @@ class Admin:
         self.secret = security.load_secret(data / "secret.key")
         self.setup_code = ""
         self.zen_file = data / "zen.key"  # /data is root-only; the key never goes into the database or a config file
+        self.vpn_file = data / "vpn" / "wireguard_private_key"  # gluetun reads this file through a compose secret
         self.slots = asyncio.Semaphore(2)
         self.slot_size = 2
         self.fails: dict[str, tuple[int, float]] = {}
@@ -343,6 +344,21 @@ class Admin:
         key = self.runner.zen_key
         return reply({"connected": bool(key), "tail": key[-4:] if key else ""})
 
+    async def vpn_key(self, request: Request):
+        """GET: is a WireGuard key saved. PUT {key}: save it for gluetun. DELETE: remove it. The key is never sent back."""
+        if denied := await self.guard(request):
+            return denied
+        if request.method == "PUT":
+            key = str((await request.json()).get("key", "")).strip()
+            if not re.fullmatch(r"[A-Za-z0-9+/]{43}=", key):
+                return fail("that is not a WireGuard private key (44 characters ending in =)", 400)
+            self.vpn_file.parent.mkdir(parents=True, exist_ok=True)
+            self.vpn_file.touch(mode=0o600)
+            self.vpn_file.write_text(key)
+        elif request.method == "DELETE":
+            self.vpn_file.unlink(missing_ok=True)
+        return reply({"saved": self.vpn_file.exists()})
+
     # ---- public chat api (Bearer key) ----
     async def v1_models(self, request: Request):
         if denied := await self.api_auth(request):
@@ -421,6 +437,7 @@ def create_app(admin: Admin) -> Starlette:
         Route("/api/tiers", admin.set_tiers, methods=["PUT"]),
         Route("/api/settings", admin.settings, methods=["GET", "PUT"]),
         Route("/api/zen", admin.zen, methods=["GET", "PUT", "DELETE"]),
+        Route("/api/vpn-key", admin.vpn_key, methods=["GET", "PUT", "DELETE"]),
         Route("/v1/models", admin.v1_models),
         Route("/v1/chat/completions", admin.v1_chat, methods=["POST"]),
         Mount("/static", StaticFiles(directory=WEB), name="static"),

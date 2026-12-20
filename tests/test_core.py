@@ -6,7 +6,7 @@ import time
 import pytest
 from starlette.testclient import TestClient
 
-from opencode_admin import bench, security
+from opencode_admin import bench, security, warp
 from opencode_admin.app import Admin, create_app
 from opencode_admin import toolprompt
 from opencode_admin.runner import Runner, RunnerError, agents_config, clean_reply, flatten, is_free, quota_delay, reported_quota_delay
@@ -214,6 +214,26 @@ def test_quota_and_warp(tmp_path, monkeypatch):
         quota = client.get("/api/state").json()["quota"]
         assert quota["expires_at"] == runner.quota_until and quota["reported"] is True
         assert 7190 <= quota["expires_at"] - quota["server_time"] <= 7200
+
+        admin.warp_socket = str(tmp_path / "warp.sock")
+        vpn_ip = "192.0.2.1"
+
+        async def warp_command(socket, action):
+            nonlocal vpn_ip
+            if action == "connect":
+                vpn_ip = "192.0.2.2"
+            return {"ok": True, "status": action}
+
+        async def public_ip(proxy=""):
+            return vpn_ip if proxy else "198.51.100.1"
+
+        monkeypatch.setattr(warp, "request", warp_command)
+        monkeypatch.setattr(runner, "public_ip", public_ip)
+        assert client.get("/api/ip").json()["vpn"] == "192.0.2.1"
+        assert client.post("/api/warp", json={"action": "disconnect"}).status_code == 200
+        assert client.post("/api/warp", json={"action": "connect"}).status_code == 200
+        assert client.get("/api/ip").json()["vpn"] == "192.0.2.2"
+        assert client.get("/api/state").json()["quota"]["expires_at"] == quota["expires_at"]
         for streaming in (False, True):
             response = client.post("/v1/chat/completions", headers=headers, json={**body, "stream": streaming})
             assert response.status_code == 429

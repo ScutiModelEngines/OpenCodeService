@@ -125,15 +125,26 @@ def test_zen_key(tmp_path):
         assert client.delete("/api/zen", headers={"Content-Type": "application/json"}).json()["connected"] is False and not (tmp_path / "zen.key").exists()
 
 
-def test_vpn_key(tmp_path):
+def test_vpn_keys(tmp_path):
     admin = Admin(Store(str(tmp_path / "db")), FakeRunner(), tmp_path, tmp_path / "home", {})
+    j = {"Content-Type": "application/json"}
+    k1, k2, k3 = ("A" * 43 + "=", "B" * 43 + "=", "C" * 43 + "=")
     with TestClient(create_app(admin)) as client:
         client.post("/api/setup", json={"code": admin.setup_code, "password": "longenough"})
-        assert client.put("/api/vpn-key", json={"key": "nope"}).status_code == 400
-        key = "A" * 43 + "="
-        assert client.put("/api/vpn-key", json={"key": key}).json() == {"saved": True}
-        assert (tmp_path / "vpn" / "wireguard_private_key").read_text() == key and key not in client.get("/api/vpn-key").text
-        assert client.delete("/api/vpn-key", headers={"Content-Type": "application/json"}).json() == {"saved": False}
+        assert client.post("/api/vpn-keys", json={"label": "x", "region": "Neth'erlands", "key": k1}).status_code == 400
+        assert client.post("/api/vpn-keys", json={"label": "x", "region": "Netherlands", "key": "nope"}).status_code == 400
+        for label, region, key in (("nl1", "Netherlands", k1), ("nl2", "Netherlands", k2), ("jp", "Japan", k3)):
+            got = client.post("/api/vpn-keys", json={"label": label, "region": region, "key": key}).json()
+        assert [k["label"] for k in got["keys"]] == ["nl1", "nl2", "jp"] and k1 not in str(got)
+        ids = [k["id"] for k in got["keys"]]
+        env = (tmp_path / "vpn" / "active.env")
+        assert got["active"] == ids[0] and f"'{k1}'" in env.read_text() and "SERVER_COUNTRIES='Netherlands'" in env.read_text()
+        assert client.post("/api/vpn-reconnect", headers=j).json()["restarting"] is True  # nl1 -> nl2, same region
+        assert f"'{k2}'" in env.read_text()
+        client.post(f"/api/vpn-keys/{ids[2]}/use", headers=j)
+        assert "SERVER_COUNTRIES='Japan'" in env.read_text()
+        assert client.delete(f"/api/vpn-keys/{ids[2]}", headers=j).json()["active"] == ids[0]
+        assert client.post("/api/vpn-keys/nope/use", headers=j).status_code == 404
 
 
 def test_ip(tmp_path):

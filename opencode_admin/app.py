@@ -18,6 +18,7 @@ from starlette.staticfiles import StaticFiles
 from . import bench, security
 from .runner import TIERS, Runner, RunnerError, write_config
 from .store import Store
+from .vpnkeys import VpnKeys
 from .toolprompt import parse_reply, render_messages, validate_tools
 
 DEFAULT_PROXY = "http://gluetun:8888"  # the compose vpn profile; used when the proxy box is blank
@@ -43,7 +44,7 @@ class Admin:
         self.secret = security.load_secret(data / "secret.key")
         self.setup_code = ""
         self.zen_file = data / "zen.key"  # /data is root-only; the key never goes into the database or a config file
-        self.vpn_file = data / "vpn" / "wireguard_private_key"  # gluetun reads this file through a compose secret
+        self.vpn = VpnKeys(data / "vpn")  # gluetun reads its pick from here
         self.slots = asyncio.Semaphore(2)
         self.slot_size = 2
         self.fails: dict[str, tuple[int, float]] = {}
@@ -367,26 +368,40 @@ class Admin:
     async def vpn_reconnect(self, request: Request):
         if denied := await self.guard(request):
             return denied
+        if nxt := self.vpn.next_in_region():  # several keys in this region: switch key, the container restarts itself
+            self.vpn.use(nxt)
+            return reply({"ok": True, "restarting": True})
         try:
             await self.runner.vpn_reconnect(await self.proxy_target())
         except OSError as error:
             return fail(f"VPN reconnect failed: {error}", 502)
         return reply({"ok": True})
 
-    async def vpn_key(self, request: Request):
-        """GET: is a WireGuard key saved. PUT {key}: save it for gluetun. DELETE: remove it. The key is never sent back."""
+    async def vpn_keys(self, request: Request):
+        """GET: saved WireGuard keys (secrets never sent back). POST {label, region, key}: add one."""
         if denied := await self.guard(request):
             return denied
-        if request.method == "PUT":
-            key = str((await request.json()).get("key", "")).strip()
-            if not re.fullmatch(r"[A-Za-z0-9+/]{43}=", key):
-                return fail("that is not a WireGuard private key (44 characters ending in =)", 400)
-            self.vpn_file.parent.mkdir(parents=True, exist_ok=True)
-            self.vpn_file.touch(mode=0o600)
-            self.vpn_file.write_text(key)
-        elif request.method == "DELETE":
-            self.vpn_file.unlink(missing_ok=True)
-        return reply({"saved": self.vpn_file.exists()})
+        if request.method == "POST":
+            body = await request.json()
+            try:
+                self.vpn.add(str(body.get("label", "")), str(body.get("region", "")), str(body.get("key", "")))
+            except ValueError as error:
+                return fail(str(error), 400)
+        return reply(self.vpn.listing())
+
+    async def vpn_key_item(self, request: Request):
+        """DELETE removes a key. POST .../use makes it the active one; the container restarts itself."""
+        if denied := await self.guard(request):
+            return denied
+        key_id = request.path_params["id"]
+        try:
+            if request.method == "DELETE":
+                self.vpn.remove(key_id)
+            else:
+                self.vpn.use(key_id)
+        except ValueError as error:
+            return fail(str(error), 404)
+        return reply(self.vpn.listing())
 
     # ---- public chat api (Bearer key) ----
     async def v1_models(self, request: Request):
@@ -468,7 +483,9 @@ def create_app(admin: Admin) -> Starlette:
         Route("/api/zen", admin.zen, methods=["GET", "PUT", "DELETE"]),
         Route("/api/vpn-reconnect", admin.vpn_reconnect, methods=["POST"]),
         Route("/api/ip", admin.ip, methods=["GET"]),
-        Route("/api/vpn-key", admin.vpn_key, methods=["GET", "PUT", "DELETE"]),
+        Route("/api/vpn-keys", admin.vpn_keys, methods=["GET", "POST"]),
+        Route("/api/vpn-keys/{id}", admin.vpn_key_item, methods=["DELETE"]),
+        Route("/api/vpn-keys/{id}/use", admin.vpn_key_item, methods=["POST"]),
         Route("/v1/models", admin.v1_models),
         Route("/v1/chat/completions", admin.v1_chat, methods=["POST"]),
         Mount("/static", StaticFiles(directory=WEB), name="static"),

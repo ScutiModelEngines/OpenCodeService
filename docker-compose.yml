@@ -27,11 +27,8 @@ services:
       FREE_ONLY: "on"
       SERVER_COUNTRIES: ${VPN_COUNTRY:-Netherlands}
       HTTPPROXY: "on"
+    entrypoint: ["/bin/sh", "/gluetun-run.sh"]
     volumes:
       - ./vpn/gluetun-auth.toml:/gluetun/auth/config.toml:ro
-    secrets:
-      - wireguard_private_key
-
-secrets:
-  wireguard_private_key:
-    file: ./data/vpn/wireguard_private_key
+      - ./vpn/gluetun-run.sh:/gluetun-run.sh:ro
+      - ./data/vpn:/vpn:ro  # key and country picked in the admin page

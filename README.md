@@ -50,12 +50,12 @@ Run `./install.sh`. It runs the official install script from opencode.ai (no Nod
 
 Routes only the OpenCode CLI's traffic through a `gluetun` container, so opencode.ai sees the VPN's IP.
 
-1. In your Proton account make a WireGuard config for a free server. Paste its `PrivateKey` value into **Settings, VPN key** (it is saved as `data/vpn/wireguard_private_key`, which gluetun reads).
+1. In your Proton account make a WireGuard config for a free server. In **Settings, VPN keys** add its `PrivateKey` with a name and a region (country). Add as many keys as you like, in any regions.
 2. `docker compose --profile vpn up -d`.
-3. Nothing else to set: OpenCode CLI traffic always uses the proxy in Settings, `http://gluetun:8888` when the box is blank. Keep the vpn profile running, or the CLI cannot reach Zen.
-4. Change country: set `VPN_COUNTRY` in `.env` (free plan: a few countries only) and run `docker compose --profile vpn up -d --force-recreate gluetun`.
+3. OpenCode CLI traffic always uses the proxy in Settings, `http://gluetun:8888` when the box is blank. Keep the vpn profile running, or the CLI cannot reach Zen.
+4. **Use** picks the active key and region. The container restarts itself within seconds (its start script watches `data/vpn/active.env`; no Docker socket). **Reconnect VPN** switches to the next key of the same region, or just reconnects when the region has one key.
 
-The VPN hides your IP from opencode.ai only. The Zen key still identifies you. Not tested against a real Proton account.
+Keys are stored in `data/vpn/keys.json` (mode 600, never sent back to the page). The VPN hides your IP from opencode.ai only. The Zen key still identifies you. Not tested against a real Proton account.
 
 ## Tiers
 

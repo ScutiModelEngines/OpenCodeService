@@ -222,18 +222,23 @@ async function models(view) {
 }
 
 async function settings(view) {
-  const [s, { models: rows, tiers }, zen, vpn] = await Promise.all([api("settings"), api("models"), api("zen"), api("vpn-key")]);
+  const [s, { models: rows, tiers }, zen, vpn] = await Promise.all([api("settings"), api("models"), api("zen"), api("vpn-keys")]);
   view.innerHTML = `<div class="page"><header><h2>Settings</h2></header><div class="split">
     <form id="zf" class="panel"><h3>OpenCode Zen</h3>
       <p class="muted small">${zen.connected ? `Connected, key ending ${esc(zen.tail)}.` : "Not connected. Free models share a small limit without a key."} Only free models are ever used.</p>
       <input type="text" name="username" value="zen" autocomplete="username" hidden>
       <label class="field">API key<input name="key" type="password" autocomplete="new-password" placeholder="${zen.connected ? "Paste a new key to replace it" : "Paste your Zen API key"}" required></label>
       <div class="row end">${zen.connected ? '<button id="zd" class="pill" type="button"><span>Disconnect</span></button>' : ""}<button id="zs" class="pill primary" type="submit"><span>${zen.connected ? "Replace key" : "Connect"}</span></button></div></form>
-    <form id="vf" class="panel"><h3>VPN key (ProtonVPN WireGuard)</h3>
-      <p class="muted small">${vpn.saved ? "A key is saved." : "No key saved."} <a href="https://account.proton.me/u/0/vpn/WireGuard" target="_blank" rel="noopener">Create a free key</a>: pick GNU/Linux, Free server configs, Create, then paste the <span class="mono">PrivateKey</span> value from the file. After saving, run <span class="mono">docker compose --profile vpn up -d --force-recreate gluetun</span>.</p>
-      <input type="text" name="username" value="vpn" autocomplete="username" hidden>
-      <label class="field">Private key<input name="key" type="password" autocomplete="new-password" placeholder="${vpn.saved ? "Paste a new key to replace it" : "Paste the PrivateKey value"}" required></label>
-      <div class="row end">${vpn.saved ? '<button id="vd" class="pill" type="button"><span>Remove</span></button>' : ""}<button id="vs" class="pill primary" type="submit"><span>${vpn.saved ? "Replace key" : "Save key"}</span></button></div></form>
+    <div class="panel"><h3>VPN keys (ProtonVPN WireGuard)</h3>
+      <p class="muted small">Save several keys, each with a region. The active one is used. Reconnect VPN switches to the next key of the same region. <a href="https://account.proton.me/u/0/vpn/WireGuard" target="_blank" rel="noopener">Create a free key</a>: pick GNU/Linux, Free server configs, Create, then paste the <span class="mono">PrivateKey</span> value from the file.</p>
+      ${vpn.keys.map((k) => `<div class="row"><b>${esc(k.label)}</b><span>${esc(k.region)}</span><span class="mono">…${esc(k.tail)}</span>
+        ${k.id === vpn.active ? '<span class="badge">active</span>' : `<button class="pill" type="button" data-use="${k.id}"><span>Use</span></button>`}
+        <button class="pill danger" type="button" data-del="${k.id}" data-name="${esc(k.label)}"><span>Remove</span></button></div>`).join("") || '<p class="muted small">No keys yet.</p>'}
+      <form id="vf"><input type="text" name="username" value="vpn" autocomplete="username" hidden>
+        <label class="field">Name<input name="label" placeholder="Netherlands 1" required maxlength="40"></label>
+        <label class="field">Region (country)<input name="region" placeholder="Netherlands" required maxlength="60"></label>
+        <label class="field">Private key<input name="key" type="password" autocomplete="new-password" placeholder="Paste the PrivateKey value" required></label>
+        <div class="row end"><button id="vs" class="pill primary" type="submit"><span>Add key</span></button></div></form></div>
     <div class="panel"><h3>My IP address</h3>
       <p id="ipo" class="muted small">Press Check to see the IP that websites see, and whether the VPN proxy changed it.</p>
       <div class="row end"><button id="ipr" class="pill" type="button"><span>Reconnect VPN</span></button><button id="ipb" class="pill primary" type="button"><span>Check IP</span></button></div></div>
@@ -243,7 +248,7 @@ async function settings(view) {
       <label class="field">Prompts at the same time<input name="parallel" type="number" min="1" max="8" inputmode="numeric" value="${s.parallel}"></label>
       <p class="muted small">Playground, API calls and the benchmark share this limit.</p>
       <label class="field">VPN proxy (blank = ${esc(s.proxy_default)})<input name="proxy_url" value="${esc(s.proxy_url || "")}" placeholder="${esc(s.proxy_default)}" autocomplete="off"></label>
-      <p class="muted small">OpenCode CLI traffic always goes through the VPN container, so keep it running: <span class="mono">docker compose --profile vpn up -d</span>. Save the key in the VPN key card first. <a href="https://github.com/qdm12/gluetun-wiki/blob/main/setup/providers/protonvpn.md" target="_blank" rel="noopener">Provider guide</a></p>
+      <p class="muted small">OpenCode CLI traffic always goes through the VPN container, so keep it running: <span class="mono">docker compose --profile vpn up -d</span>. Add a key in the VPN keys card first. <a href="https://github.com/qdm12/gluetun-wiki/blob/main/setup/providers/protonvpn.md" target="_blank" rel="noopener">Provider guide</a></p>
       <div class="row end"><button id="ss" class="pill primary" type="submit"><span>Save</span></button></div></form>
     <form id="pwf" class="panel"><h3>Admin password</h3>
       <input type="text" name="username" value="admin" autocomplete="username" hidden>
@@ -252,15 +257,16 @@ async function settings(view) {
       <div class="row end"><button id="sp" class="pill primary" type="submit"><span>Change password</span></button>
       <button id="so" class="pill" type="button"><span>Log out</span></button></div></form></div></div>`;
   $("zf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("zs"), async () => { await api("zen", "PUT", { key: f.get("key") }); toast("Zen connected"); settings(view); }); };
-  $("ipr").onclick = () => busy($("ipr"), async () => { await api("vpn-reconnect", "POST"); toast("VPN reconnected"); $("ipb").click(); });
+  $("ipr").onclick = () => busy($("ipr"), async () => { const r = await api("vpn-reconnect", "POST"); if (r.restarting) return toast("VPN restarting with the next key, check the IP in about 20 s"); toast("VPN reconnected"); $("ipb").click(); });
   $("ipb").onclick = () => busy($("ipb"), async () => {
     const r = await api("ip");
     const line = (label, ip, err) => `<div>${label}: <b class="mono">${esc(ip || err || "unknown")}</b></div>`;
     $("ipo").innerHTML = line("Direct", r.direct, r.direct_error) + line("Through VPN", r.vpn, r.vpn_error)
       + `<div>${r.changed ? "VPN is working: the IP changed." : "Not changed: the VPN container is not running or is down."}</div>`;
   });
-  $("vf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("vs"), async () => { await api("vpn-key", "PUT", { key: f.get("key") }); toast("VPN key saved"); settings(view); }); };
-  if ($("vd")) $("vd").onclick = () => busy($("vd"), async () => { await api("vpn-key", "DELETE"); toast("VPN key removed"); settings(view); });
+  $("vf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("vs"), async () => { await api("vpn-keys", "POST", Object.fromEntries(f)); toast("VPN key added"); settings(view); }); };
+  view.querySelectorAll("[data-use]").forEach((b) => (b.onclick = () => busy(b, async () => { await api(`vpn-keys/${b.dataset.use}/use`, "POST"); toast("VPN restarting with this key, check the IP in about 20 s"); settings(view); })));
+  view.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => busy(b, async () => { await api(`vpn-keys/${b.dataset.del}`, "DELETE"); toast("VPN key removed"); settings(view); })));
   if ($("zd")) $("zd").onclick = () => busy($("zd"), async () => { await api("zen", "DELETE"); toast("Zen disconnected"); settings(view); });
   $("sf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("ss"), async () => { await api("settings", "PUT", Object.fromEntries(f)); toast("Saved"); }); };
   $("pwf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("sp"), async () => { await api("password", "POST", { current: f.get("current"), password: f.get("password") }); e.target.reset(); toast("Password changed"); }); };

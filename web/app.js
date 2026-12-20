@@ -242,8 +242,9 @@ async function settings(view) {
       <label class="field">Time limit per prompt (seconds)<input name="timeout_s" type="number" min="10" max="600" inputmode="numeric" value="${s.timeout_s}"></label>
       <label class="field">Prompts at the same time<input name="parallel" type="number" min="1" max="8" inputmode="numeric" value="${s.parallel}"></label>
       <p class="muted small">Playground, API calls and the benchmark share this limit.</p>
-      <label class="field">VPN proxy (empty = off)<input name="proxy_url" value="${esc(s.proxy_url || "")}" placeholder="http://gluetun:8888" autocomplete="off"></label>
-      <p class="muted small">Sends only OpenCode CLI traffic through the VPN container. Setup: <a href="https://account.proton.me/u/0/vpn/WireGuard" target="_blank" rel="noopener">create a free ProtonVPN WireGuard key</a>, save it as <span class="mono">data/vpn/wireguard_private_key</span>, run <span class="mono">docker compose --profile vpn up -d</span>, then enter the proxy above. <a href="https://github.com/qdm12/gluetun-wiki/blob/main/setup/providers/protonvpn.md" target="_blank" rel="noopener">Provider guide</a></p>
+      <label class="row"><input type="checkbox" name="proxy_on" ${s.proxy_on ? "checked" : ""}> Send OpenCode CLI traffic through the VPN</label>
+      <label class="field">VPN proxy (blank = ${esc(s.proxy_default)})<input name="proxy_url" value="${esc(s.proxy_url || "")}" placeholder="${esc(s.proxy_default)}" autocomplete="off"></label>
+      <p class="muted small">Sends only OpenCode CLI traffic through the VPN container. Setup: <a href="https://account.proton.me/u/0/vpn/WireGuard" target="_blank" rel="noopener">create a free ProtonVPN WireGuard key</a>, save it as <span class="mono">data/vpn/wireguard_private_key</span>, run <span class="mono">docker compose --profile vpn up -d</span>, then tick the box above and save. <a href="https://github.com/qdm12/gluetun-wiki/blob/main/setup/providers/protonvpn.md" target="_blank" rel="noopener">Provider guide</a></p>
       <div class="row end"><button id="ss" class="pill primary" type="submit"><span>Save</span></button></div></form>
     <form id="pwf" class="panel"><h3>Admin password</h3>
       <input type="text" name="username" value="admin" autocomplete="username" hidden>

@@ -20,6 +20,7 @@ from .runner import TIERS, Runner, RunnerError, write_config
 from .store import Store
 from .toolprompt import parse_reply, render_messages, validate_tools
 
+DEFAULT_PROXY = "http://gluetun:8888"  # the compose vpn profile; used when the proxy box is blank
 log = logging.getLogger("opencode_admin")
 WEB = Path(__file__).resolve().parent.parent / "web"
 COOKIE = "oc_session"
@@ -54,7 +55,7 @@ class Admin:
         if not await self.store.get("password_hash"):
             self.setup_code = secrets.token_hex(4)
             log.warning("FIRST RUN: open the page and enter setup code %s", self.setup_code)
-        self.runner.proxy = await self.store.get("proxy_url")
+        self.runner.proxy = await self.proxy_now()
         if self.zen_file.exists():  # /home/oc is wiped on every rebuild, so log in again from the saved key
             key = self.zen_file.read_text().strip()
             if key and (await self.runner.zen_login(key))[0]:
@@ -298,6 +299,12 @@ class Admin:
         await self.sync_config()
         return reply(tiers)
 
+    async def proxy_now(self) -> str:
+        """The proxy the CLI uses: empty when the switch is off, the typed URL, or the default when it is blank."""
+        if not await self.store.get("proxy_on"):
+            return ""
+        return await self.store.get("proxy_url") or DEFAULT_PROXY
+
     async def settings(self, request: Request):
         if denied := await self.guard(request):
             return denied
@@ -315,11 +322,13 @@ class Admin:
             proxy = str(body.get("proxy_url", await self.store.get("proxy_url"))).strip()
             if proxy and not re.fullmatch(r"https?://[\w.-]+(:\d{1,5})?", proxy):
                 return fail("proxy must look like http://gluetun:8888", 400)
-            for key, value in (("timeout_s", timeout), ("parallel", parallel), ("default_model", default), ("proxy_url", proxy)):
+            on = body.get("proxy_on") in (True, "on")
+            for key, value in (("timeout_s", timeout), ("parallel", parallel), ("default_model", default), ("proxy_url", proxy), ("proxy_on", on)):
                 await self.store.put(key, value)
-            self.runner.proxy = proxy
+            self.runner.proxy = await self.proxy_now()
             await self.resize()
-        return reply({k: await self.store.get(k) for k in ("timeout_s", "parallel", "default_model", "proxy_url")})
+        keys = ("timeout_s", "parallel", "default_model", "proxy_url", "proxy_on")
+        return reply({**{k: await self.store.get(k) for k in keys}, "proxy_default": DEFAULT_PROXY})
 
     async def zen(self, request: Request):
         """GET: connection state. PUT {key}: save and test the key. DELETE: disconnect."""

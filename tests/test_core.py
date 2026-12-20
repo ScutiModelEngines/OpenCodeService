@@ -164,9 +164,13 @@ def test_proxy_setting(tmp_path):
         client.post("/api/setup", json={"code": admin.setup_code, "password": "longenough"})
         body = {"timeout_s": 120, "parallel": 2, "default_model": "standard"}
         assert client.put("/api/settings", json={**body, "proxy_url": "socks://x; rm"}).status_code == 400
-        assert client.put("/api/settings", json={**body, "proxy_url": "http://gluetun:8888"}).json()["proxy_url"] == "http://gluetun:8888"
-        assert runner._env()["HTTPS_PROXY"] == "http://gluetun:8888"
-        assert client.put("/api/settings", json={**body, "proxy_url": ""}).status_code == 200 and "HTTPS_PROXY" not in runner._env()
+        assert client.put("/api/settings", json={**body, "proxy_url": "http://other:1080"}).status_code == 200 and "HTTPS_PROXY" not in runner._env()  # switch off
+        assert client.put("/api/settings", json={**body, "proxy_url": "http://other:1080", "proxy_on": True}).status_code == 200
+        assert runner._env()["HTTPS_PROXY"] == "http://other:1080"
+        client.put("/api/settings", json={**body, "proxy_url": "", "proxy_on": True})
+        assert runner._env()["HTTPS_PROXY"] == "http://gluetun:8888"  # blank uses the default
+        client.put("/api/settings", json={**body, "proxy_url": "", "proxy_on": False})
+        assert "HTTPS_PROXY" not in runner._env()
 
 
 TOOLS = [{"type": "function", "function": {"name": "get_time", "description": "time", "parameters": {"type": "object"}}}]

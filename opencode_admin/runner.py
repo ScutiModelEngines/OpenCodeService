@@ -6,6 +6,7 @@ import re
 import shutil
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -111,6 +112,28 @@ class Runner:
             with opener.open(urllib.request.Request("https://api.ipify.org", headers={"User-Agent": "opencode-admin"}), timeout=15) as r:
                 return r.read(64).decode().strip()
         return await asyncio.to_thread(call)
+
+    async def vpn_reconnect(self, proxy: str) -> None:
+        """Stop and start the VPN through gluetun's control server (same host as the proxy, port 8000): a new exit server, a new IP."""
+        base = f"http://{urllib.parse.urlsplit(proxy).hostname}:8000/v1/vpn/status"
+
+        def call(method: str, status: str = "") -> str:
+            data = json.dumps({"status": status}).encode() if status else None
+            req = urllib.request.Request(base, data=data, method=method, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return r.read(200).decode()
+
+        def run() -> None:
+            call("PUT", "stopped")
+            time.sleep(2)
+            call("PUT", "running")
+            for _ in range(30):  # the tunnel needs a few seconds to come back
+                time.sleep(1)
+                if '"running"' in call("GET"):
+                    time.sleep(3)
+                    return
+            raise OSError("the VPN did not come back in 30 s")
+        await asyncio.to_thread(run)
 
     async def zen_logout(self) -> None:
         self.zen_key = ""

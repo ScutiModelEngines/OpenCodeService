@@ -1,0 +1,5 @@
+# Lets the admin container (same private compose network, port 8000 is not published) reconnect the VPN.
+[[roles]]
+name = "admin"
+routes = ["GET /v1/vpn/status", "PUT /v1/vpn/status"]
+auth = "none"

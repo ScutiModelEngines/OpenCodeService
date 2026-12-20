@@ -359,6 +359,17 @@ class Admin:
         out["changed"] = bool(out.get("vpn") and out.get("direct") and out["vpn"] != out["direct"])
         return reply(out)
 
+    async def vpn_reconnect(self, request: Request):
+        if denied := await self.guard(request):
+            return denied
+        if not self.runner.proxy:
+            return fail("set the VPN proxy first", 400)
+        try:
+            await self.runner.vpn_reconnect(self.runner.proxy)
+        except OSError as error:
+            return fail(f"VPN reconnect failed: {error}", 502)
+        return reply({"ok": True})
+
     async def vpn_key(self, request: Request):
         """GET: is a WireGuard key saved. PUT {key}: save it for gluetun. DELETE: remove it. The key is never sent back."""
         if denied := await self.guard(request):
@@ -452,6 +463,7 @@ def create_app(admin: Admin) -> Starlette:
         Route("/api/tiers", admin.set_tiers, methods=["PUT"]),
         Route("/api/settings", admin.settings, methods=["GET", "PUT"]),
         Route("/api/zen", admin.zen, methods=["GET", "PUT", "DELETE"]),
+        Route("/api/vpn-reconnect", admin.vpn_reconnect, methods=["POST"]),
         Route("/api/ip", admin.ip, methods=["GET"]),
         Route("/api/vpn-key", admin.vpn_key, methods=["GET", "PUT", "DELETE"]),
         Route("/v1/models", admin.v1_models),

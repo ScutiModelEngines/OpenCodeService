@@ -27,6 +27,8 @@ services:
       FREE_ONLY: "on"
       SERVER_COUNTRIES: ${VPN_COUNTRY:-Netherlands}
       HTTPPROXY: "on"
+    volumes:
+      - ./vpn/gluetun-auth.toml:/gluetun/auth/config.toml:ro
     secrets:
       - wireguard_private_key
 

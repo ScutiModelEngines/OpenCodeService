@@ -146,8 +146,15 @@ def test_ip(tmp_path):
     with TestClient(create_app(admin)) as client:
         client.post("/api/setup", json={"code": admin.setup_code, "password": "longenough"})
         assert client.get("/api/ip").json() == {"proxy": "", "direct": "1.1.1.1", "changed": False}
+        assert client.post("/api/vpn-reconnect", headers={"Content-Type": "application/json"}).status_code == 400  # no proxy set
         runner.proxy = "http://gluetun:8888"
         assert client.get("/api/ip").json()["changed"] is True
+
+        async def reconnect(proxy):
+            seen.append(proxy)
+        seen: list = []
+        runner.vpn_reconnect = reconnect
+        assert client.post("/api/vpn-reconnect", headers={"Content-Type": "application/json"}).json() == {"ok": True} and seen == ["http://gluetun:8888"]
 
 
 def test_proxy_setting(tmp_path):

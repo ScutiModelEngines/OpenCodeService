@@ -3,6 +3,7 @@ import asyncio
 import hmac
 import json
 import logging
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -52,6 +53,7 @@ class Admin:
         if not await self.store.get("password_hash"):
             self.setup_code = secrets.token_hex(4)
             log.warning("FIRST RUN: open the page and enter setup code %s", self.setup_code)
+        self.runner.proxy = await self.store.get("proxy_url")
         if self.zen_file.exists():  # /home/oc is wiped on every rebuild, so log in again from the saved key
             key = self.zen_file.read_text().strip()
             if key and (await self.runner.zen_login(key))[0]:
@@ -309,10 +311,14 @@ class Admin:
                 return fail("timeout 10-600 s, parallel 1-8", 400)
             if default not in TIERS and default not in self.runner.models:
                 return fail("default model is not a tier or a free model", 400)
-            for key, value in (("timeout_s", timeout), ("parallel", parallel), ("default_model", default)):
+            proxy = str(body.get("proxy_url", await self.store.get("proxy_url"))).strip()
+            if proxy and not re.fullmatch(r"https?://[\w.-]+(:\d{1,5})?", proxy):
+                return fail("proxy must look like http://gluetun:8888", 400)
+            for key, value in (("timeout_s", timeout), ("parallel", parallel), ("default_model", default), ("proxy_url", proxy)):
                 await self.store.put(key, value)
+            self.runner.proxy = proxy
             await self.resize()
-        return reply({k: await self.store.get(k) for k in ("timeout_s", "parallel", "default_model")})
+        return reply({k: await self.store.get(k) for k in ("timeout_s", "parallel", "default_model", "proxy_url")})
 
     async def zen(self, request: Request):
         """GET: connection state. PUT {key}: save and test the key. DELETE: disconnect."""

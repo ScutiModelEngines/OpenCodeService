@@ -9,3 +9,27 @@ services:
       - ./data:/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  # Optional VPN for the OpenCode CLI only. Start: docker compose --profile vpn up -d
+  # Then set "VPN proxy" in Settings to http://gluetun:8888.
+  gluetun:
+    image: qmcgaw/gluetun:v3
+    container_name: opencode-vpn
+    profiles: ["vpn"]
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      VPN_SERVICE_PROVIDER: protonvpn
+      VPN_TYPE: wireguard
+      FREE_ONLY: "on"
+      SERVER_COUNTRIES: ${VPN_COUNTRY:-Netherlands}
+      HTTPPROXY: "on"
+    secrets:
+      - wireguard_private_key
+
+secrets:
+  wireguard_private_key:
+    file: ./data/vpn/wireguard_private_key

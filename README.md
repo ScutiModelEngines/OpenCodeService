@@ -46,6 +46,17 @@ Then run `opencode` in a project folder and connect your account.
 
 Run `./install.sh`. It runs the official install script from opencode.ai (no Node needed), then copies `opencode.json` to `~/.config/opencode`. An existing file is kept. Update the server copy with `git pull`.
 
+## VPN (optional, ProtonVPN Free)
+
+Routes only the OpenCode CLI's traffic through a `gluetun` container, so opencode.ai sees the VPN's IP.
+
+1. In your Proton account make a WireGuard config for a free server. Save its `PrivateKey` value as the only line of `data/vpn/wireguard_private_key`.
+2. `docker compose --profile vpn up -d`.
+3. In Settings, set **VPN proxy** to `http://gluetun:8888` and save. Empty turns it off.
+4. Change country: set `VPN_COUNTRY` in `.env` (free plan: a few countries only) and run `docker compose --profile vpn up -d --force-recreate gluetun`.
+
+The VPN hides your IP from opencode.ai only. The Zen key still identifies you. Not tested against a real Proton account.
+
 ## Tiers
 
 `opencode.json` defines one agent per tier. It seeds the admin page; after that the page's tier map wins. Name-based groups: `light` none yet (it keeps the old model), `standard` lightning, `heavy` mimo, deepseek, nemotron super-vl, `extreme` big-pickle. Switch agents by hand. There is no rotation or automatic fallback.

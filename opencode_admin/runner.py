@@ -59,6 +59,7 @@ class Runner:
         self.binary = binary or shutil.which("opencode") or str(Path.home() / ".opencode" / "bin" / "opencode")
         self.user, self.home, self.agent = user, home, agent
         self.models: list[str] = []
+        self.proxy = ""
         self.zen_key = ""  # the saved OpenCode Zen key, passed to the CLI as OPENCODE_API_KEY
 
     def _env(self) -> dict:
@@ -66,6 +67,8 @@ class Runner:
         env = {**keep, "HOME": str(self.home)} if self.home else dict(os.environ)
         if self.zen_key:
             env["OPENCODE_API_KEY"] = self.zen_key
+        if self.proxy:  # the VPN sidecar's HTTP proxy; only the CLI child uses it, never the admin page
+            env.update(HTTPS_PROXY=self.proxy, HTTP_PROXY=self.proxy, NO_PROXY="localhost,127.0.0.1")
         return env
 
     async def cli(self, *args: str, timeout: float = 120) -> tuple[int, str]:

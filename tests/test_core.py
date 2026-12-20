@@ -125,6 +125,18 @@ def test_zen_key(tmp_path):
         assert client.delete("/api/zen", headers={"Content-Type": "application/json"}).json()["connected"] is False and not (tmp_path / "zen.key").exists()
 
 
+def test_proxy_setting(tmp_path):
+    runner = FakeRunner()
+    admin = Admin(Store(str(tmp_path / "db")), runner, tmp_path, tmp_path / "home", {})
+    with TestClient(create_app(admin)) as client:
+        client.post("/api/setup", json={"code": admin.setup_code, "password": "longenough"})
+        body = {"timeout_s": 120, "parallel": 2, "default_model": "standard"}
+        assert client.put("/api/settings", json={**body, "proxy_url": "socks://x; rm"}).status_code == 400
+        assert client.put("/api/settings", json={**body, "proxy_url": "http://gluetun:8888"}).json()["proxy_url"] == "http://gluetun:8888"
+        assert runner._env()["HTTPS_PROXY"] == "http://gluetun:8888"
+        assert client.put("/api/settings", json={**body, "proxy_url": ""}).status_code == 200 and "HTTPS_PROXY" not in runner._env()
+
+
 TOOLS = [{"type": "function", "function": {"name": "get_time", "description": "time", "parameters": {"type": "object"}}}]
 
 

@@ -9,7 +9,7 @@ from starlette.testclient import TestClient
 from opencode_admin import bench, security
 from opencode_admin.app import Admin, create_app
 from opencode_admin import toolprompt
-from opencode_admin.runner import Runner, RunnerError, agents_config, clean_reply, flatten, is_free, quota_delay
+from opencode_admin.runner import Runner, RunnerError, agents_config, clean_reply, flatten, is_free, quota_delay, reported_quota_delay
 from opencode_admin.store import Store
 
 
@@ -179,10 +179,19 @@ def test_proxy_setting(tmp_path):
         assert runner._env()["HTTPS_PROXY"] == "http://gluetun:8888"  # blank uses the default
 
 
-def test_quota_and_warp(tmp_path, monkeypatch):
+def test_quota_delay():
     assert quota_delay("Free limit reached — retrying in 21h 48m attempt #1") == 78480
+    assert quota_delay("Free usage limit reached; retry in 2 minutes 30 seconds") == 150
     assert quota_delay("Free usage exceeded") == 3600
     assert quota_delay("connection failed, retrying in 2s") == 0
+    assert quota_delay(json.dumps({"type": "error", "error": {"kind": "quota-exceeded", "retryAfterMs": 84692000}})) == 84692
+    assert quota_delay(json.dumps({"error": {"type": "FreeUsageLimitError", "data": {"responseHeaders": {"Retry-After": "47331"}}}})) == 47331
+    assert reported_quota_delay('{"error":{"resetAt":"2026-12-20T12:01:00Z"}}', 1797768000) == 60
+    assert reported_quota_delay('{"error":{"responseHeaders":{"Retry-After":"Sun, 20 Dec 2026 12:02:00 GMT"}}}', 1797768000) == 120
+    assert reported_quota_delay("Free usage exceeded") is None
+
+
+def test_quota_and_warp(tmp_path, monkeypatch):
 
     runner = FakeRunner()
     runner.stream = Runner.stream.__get__(runner)
@@ -205,7 +214,7 @@ def test_quota_and_warp(tmp_path, monkeypatch):
             response = client.post("/v1/chat/completions", headers=headers, json={**body, "stream": streaming})
             assert response.status_code == 429
             assert 7190 <= int(response.headers["Retry-After"]) <= 7200
-        assert client.portal.call(admin.store.get, "quota_until") == runner.quota_until
+        assert client.portal.call(admin.store.get, "quota_until") == {"until": runner.quota_until, "reported": True}
 
 
 TOOLS = [{"type": "function", "function": {"name": "get_time", "description": "time", "parameters": {"type": "object"}}}]

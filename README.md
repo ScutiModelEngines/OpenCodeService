@@ -67,7 +67,7 @@ When running the admin service directly without Docker, install and connect the 
 
 Check IP verifies WARP's connection using Cloudflare's trace endpoint. Chat requests check tunnel health before starting and return an unavailable error if the check fails. Each subsequent request rechecks a failed connection, allowing service to resume when the Cloudflare client recovers. Manual disconnect is respected. The service sets proxy variables only for its CLI subprocesses.
 
-When OpenCode reports a free-quota error, the service saves its cooldown to SQLite and returns HTTP 429 with `Retry-After` for new chat requests. Streaming and benchmark requests share the cooldown. If OpenCode provides no retry interval, the service waits an hour before accepting another request.
+When OpenCode reports a free-quota error, the service uses the upstream retry interval or reset timestamp when available, saves the cooldown to SQLite, and returns HTTP 429 with `Retry-After` for new chat requests. Streaming and benchmark requests share the cooldown. When OpenCode supplies no retry time, the service uses a one-hour estimated cooldown and labels it as an estimate.
 
 ## Tiers
 

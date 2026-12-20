@@ -62,8 +62,10 @@ class Admin:
             log.warning("FIRST RUN: open the page and enter setup code %s", self.setup_code)
         self.runner.proxy = await self.proxy_target()
         self.runner.warp = (await self.store.get("proxy_mode")) == "warp"
-        self.runner.quota_until = await self.store.get("quota_until", 0.0)
-        self.runner.on_quota = lambda until: self.store.put("quota_until", until)
+        quota = await self.store.get("quota_until", 0.0)
+        self.runner.quota_until = quota["until"] if isinstance(quota, dict) else quota
+        self.runner.quota_reported = bool(quota.get("reported")) if isinstance(quota, dict) else False
+        self.runner.on_quota = lambda until, reported: self.store.put("quota_until", {"until": until, "reported": reported})
         if self.zen_file.exists():  # /home/oc is wiped on every rebuild, so log in again from the saved key
             key = self.zen_file.read_text().strip()
             if key and (await self.runner.zen_login(key))[0]:

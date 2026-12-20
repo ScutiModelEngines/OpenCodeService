@@ -10,6 +10,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import AsyncIterator
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 TIERS = ["light", "standard", "heavy", "extreme"]
@@ -17,18 +19,80 @@ CHAT_AGENT = "chat"  # an agent that may not use tools: a prompt cannot make it 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 FREE_EXTRA = {"big-pickle"}  # free models whose id does not end in -free
 DENY_ALL = [{"action": "*", "resource": "*", "effect": "deny"}]
-QUOTA = re.compile(r"free (?:usage |model )?limit reached|free usage exceeded", re.I)
-RETRY = re.compile(r"(?:retry(?:ing)?|reset(?:s)?)\s+in\s+((?:\d+\s*[dhms]\s*)+)", re.I)
+QUOTA = re.compile(r"free (?:usage |model )?limit reached|free usage exceeded|FreeUsageLimitError|quota-?exceeded", re.I)
+DURATION = r"(\d+(?:\.\d+)?)\s*(days?|hours?|minutes?|seconds?|[dhms])"
+RETRY = re.compile(rf"(?:retry(?:ing)?|reset(?:s)?)\s+(?:in|after)\s+((?:{DURATION}\s*)+)", re.I)
+QUOTA_FALLBACK = 3600
+
+
+def _retry_value(key: str, value, now: float) -> int | None:
+    """Read an upstream retry interval or an unambiguous reset timestamp."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+    try:
+        if key in {"resetat", "reset_at"}:
+            if isinstance(value, str) and not value.replace(".", "", 1).isdigit():
+                reset = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                if reset.tzinfo is None:
+                    return None
+                delay = reset.timestamp() - now
+            else:
+                stamp = float(value)
+                delay = stamp / 1000 - now if stamp >= 1e12 else stamp - now
+        elif key == "retry-after" and isinstance(value, str) and not value.replace(".", "", 1).isdigit():
+            reset = parsedate_to_datetime(value)
+            if reset.tzinfo is None:
+                return None
+            delay = reset.timestamp() - now
+        else:
+            delay = float(value)
+            if key in {"retryafterms", "retry-after-ms"}:
+                delay /= 1000
+            if delay < 0:
+                return None
+        return max(1, math.ceil(delay)) if math.isfinite(delay) else None
+    except (AttributeError, TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def reported_quota_delay(text: str, now: float | None = None) -> int | None:
+    """Prefer the structured retry fields emitted by OpenCode over human-readable text."""
+    now = time.time() if now is None else now
+    try:
+        event = json.loads(text)
+    except (ValueError, RecursionError):
+        event = None
+    pending = [event]
+    delays = []
+    keys = {"retryafterms", "retry-after-ms", "retry-after", "retry_after_seconds", "resetat", "reset_at"}
+    while pending:
+        current = pending.pop()
+        if not isinstance(current, dict):
+            continue
+        for key, value in current.items():
+            if isinstance(value, dict):
+                pending.append(value)
+            elif key.lower() in keys:
+                delay = _retry_value(key.lower(), value, now)
+                if delay is not None:
+                    delays.append(delay)
+    if delays:
+        return max(delays)
+    header = re.search(r"\bretry-after(-ms)?\s*:\s*(\d+(?:\.\d+)?)", text, re.I)
+    if header:
+        return _retry_value("retry-after-ms" if header[1] else "retry-after", header[2], now)
+    match = RETRY.search(text)
+    if not match:
+        return None
+    units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    delay = sum(float(n) * units[u[0].lower()] for n, u in re.findall(DURATION, match[1], re.I))
+    return max(1, math.ceil(delay)) if math.isfinite(delay) else None
 
 
 def quota_delay(text: str) -> int:
-    if not QUOTA.search(text):
-        return 0
-    match = RETRY.search(text)
-    if not match:
-        return 3600
-    units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
-    return max(1, sum(int(n) * units[u.lower()] for n, u in re.findall(r"(\d+)\s*([dhms])", match[1], re.I)))
+    return (reported_quota_delay(text) or QUOTA_FALLBACK) if QUOTA.search(text) else 0
 
 
 def is_free(model: str) -> bool:
@@ -76,6 +140,7 @@ class Runner:
         self.proxy = ""
         self.warp = False
         self.quota_until = 0.0
+        self.quota_reported = False
         self.on_quota = None
         self._warp_checked = 0.0
         self._warp_lock = asyncio.Lock()
@@ -98,13 +163,23 @@ class Runner:
         return max(0, math.ceil(self.quota_until - time.time()))
 
     async def remember_quota(self, detail: str) -> bool:
-        delay = quota_delay(detail)
-        if not delay:
+        if not QUOTA.search(detail):
             return False
-        self.quota_until = max(self.quota_until, time.time() + delay)
+        now = time.time()
+        delay = reported_quota_delay(detail, now)
+        if delay is not None:
+            self.quota_until = max(self.quota_until, now + delay) if self.quota_reported else now + delay
+            self.quota_reported = True
+        elif self.quota_until <= now:
+            self.quota_until = now + QUOTA_FALLBACK
+            self.quota_reported = False
         if self.on_quota:
-            await self.on_quota(self.quota_until)
+            await self.on_quota(self.quota_until, self.quota_reported)
         return True
+
+    def quota_message(self) -> str:
+        source = "retry in" if self.quota_reported else "no retry time reported; estimated cooldown"
+        return f"Free limit reached; {source} {self.retry_after}s"
 
     async def warp_health(self, force: bool = False) -> None:
         async with self._warp_lock:
@@ -230,7 +305,7 @@ class Runner:
         """
         flags = self.target(model)  # raises ValueError before starting
         if self.retry_after:
-            raise RunnerError("quota", f"Free limit reached; retry in {self.retry_after}s")
+            raise RunnerError("quota", self.quota_message())
         if self.warp:
             await self.warp_health()
         extra = {"user": self.user, "group": self.user} if self.user and os.name == "posix" and os.geteuid() == 0 else {}
@@ -278,7 +353,7 @@ class Runner:
                             error = event.get("error")
                             error_text = str(error.get("message") or error.get("data") or "CLI error") if isinstance(error, dict) else str(error or "CLI error")
                             if await self.remember_quota(json.dumps(event)):
-                                raise RunnerError("quota", f"Free limit reached; retry in {self.retry_after}s")
+                                raise RunnerError("quota", self.quota_message())
                         delta = _extract_text(event)
                         if delta:
                             got_text = True

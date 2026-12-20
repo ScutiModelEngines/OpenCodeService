@@ -234,6 +234,9 @@ async function settings(view) {
       <input type="text" name="username" value="vpn" autocomplete="username" hidden>
       <label class="field">Private key<input name="key" type="password" autocomplete="new-password" placeholder="${vpn.saved ? "Paste a new key to replace it" : "Paste the PrivateKey value"}" required></label>
       <div class="row end">${vpn.saved ? '<button id="vd" class="pill" type="button"><span>Remove</span></button>' : ""}<button id="vs" class="pill primary" type="submit"><span>${vpn.saved ? "Replace key" : "Save key"}</span></button></div></form>
+    <div class="panel"><h3>My IP address</h3>
+      <p id="ipo" class="muted small">Press Check to see the IP that websites see, and whether the VPN proxy changed it.</p>
+      <div class="row end"><button id="ipb" class="pill primary" type="button"><span>Check IP</span></button></div></div>
     <form id="sf" class="panel"><h3>Service</h3>
       <label class="field">Default model for API calls without a model<select name="default_model">${modelOptions(rows, tiers, s.default_model)}</select></label>
       <label class="field">Time limit per prompt (seconds)<input name="timeout_s" type="number" min="10" max="600" inputmode="numeric" value="${s.timeout_s}"></label>
@@ -249,6 +252,12 @@ async function settings(view) {
       <div class="row end"><button id="sp" class="pill primary" type="submit"><span>Change password</span></button>
       <button id="so" class="pill" type="button"><span>Log out</span></button></div></form></div></div>`;
   $("zf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("zs"), async () => { await api("zen", "PUT", { key: f.get("key") }); toast("Zen connected"); settings(view); }); };
+  $("ipb").onclick = () => busy($("ipb"), async () => {
+    const r = await api("ip");
+    const line = (label, ip, err) => `<div>${label}: <b class="mono">${esc(ip || err || "unknown")}</b></div>`;
+    $("ipo").innerHTML = line("Direct", r.direct, r.direct_error) + (r.proxy ? line("Through VPN", r.vpn, r.vpn_error)
+      + `<div>${r.changed ? "VPN is working: the IP changed." : "Not changed: the VPN proxy is not in use or is down."}</div>` : "<div>VPN proxy is off.</div>");
+  });
   $("vf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("vs"), async () => { await api("vpn-key", "PUT", { key: f.get("key") }); toast("VPN key saved"); settings(view); }); };
   if ($("vd")) $("vd").onclick = () => busy($("vd"), async () => { await api("vpn-key", "DELETE"); toast("VPN key removed"); settings(view); });
   if ($("zd")) $("zd").onclick = () => busy($("zd"), async () => { await api("zen", "DELETE"); toast("Zen disconnected"); settings(view); });

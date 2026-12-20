@@ -104,6 +104,14 @@ class Runner:
                 return False, f"cannot reach Zen: {error}"
         return await asyncio.to_thread(call)
 
+    async def public_ip(self, proxy: str = "") -> str:
+        """The IP a website sees, direct or through the proxy. Raises OSError when unreachable."""
+        def call() -> str:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy} if proxy else {}))
+            with opener.open(urllib.request.Request("https://api.ipify.org", headers={"User-Agent": "opencode-admin"}), timeout=15) as r:
+                return r.read(64).decode().strip()
+        return await asyncio.to_thread(call)
+
     async def zen_logout(self) -> None:
         self.zen_key = ""
 

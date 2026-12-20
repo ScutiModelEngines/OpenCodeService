@@ -136,6 +136,20 @@ def test_vpn_key(tmp_path):
         assert client.delete("/api/vpn-key", headers={"Content-Type": "application/json"}).json() == {"saved": False}
 
 
+def test_ip(tmp_path):
+    runner = FakeRunner()
+    admin = Admin(Store(str(tmp_path / "db")), runner, tmp_path, tmp_path / "home", {})
+
+    async def fake(proxy=""):
+        return "9.9.9.9" if proxy else "1.1.1.1"
+    runner.public_ip = fake
+    with TestClient(create_app(admin)) as client:
+        client.post("/api/setup", json={"code": admin.setup_code, "password": "longenough"})
+        assert client.get("/api/ip").json() == {"proxy": "", "direct": "1.1.1.1", "changed": False}
+        runner.proxy = "http://gluetun:8888"
+        assert client.get("/api/ip").json()["changed"] is True
+
+
 def test_proxy_setting(tmp_path):
     runner = FakeRunner()
     admin = Admin(Store(str(tmp_path / "db")), runner, tmp_path, tmp_path / "home", {})

@@ -344,6 +344,21 @@ class Admin:
         key = self.runner.zen_key
         return reply({"connected": bool(key), "tail": key[-4:] if key else ""})
 
+    async def ip(self, request: Request):
+        """Public IP seen directly and through the VPN proxy (when set), so the page can show the VPN works."""
+        if denied := await self.guard(request):
+            return denied
+        out: dict = {"proxy": self.runner.proxy}
+        for name, proxy in (("direct", ""), ("vpn", self.runner.proxy)):
+            if name == "vpn" and not proxy:
+                break
+            try:
+                out[name] = await self.runner.public_ip(proxy)
+            except OSError as error:
+                out[name + "_error"] = str(error)
+        out["changed"] = bool(out.get("vpn") and out.get("direct") and out["vpn"] != out["direct"])
+        return reply(out)
+
     async def vpn_key(self, request: Request):
         """GET: is a WireGuard key saved. PUT {key}: save it for gluetun. DELETE: remove it. The key is never sent back."""
         if denied := await self.guard(request):
@@ -437,6 +452,7 @@ def create_app(admin: Admin) -> Starlette:
         Route("/api/tiers", admin.set_tiers, methods=["PUT"]),
         Route("/api/settings", admin.settings, methods=["GET", "PUT"]),
         Route("/api/zen", admin.zen, methods=["GET", "PUT", "DELETE"]),
+        Route("/api/ip", admin.ip, methods=["GET"]),
         Route("/api/vpn-key", admin.vpn_key, methods=["GET", "PUT", "DELETE"]),
         Route("/v1/models", admin.v1_models),
         Route("/v1/chat/completions", admin.v1_chat, methods=["POST"]),

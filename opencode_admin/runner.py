@@ -54,11 +54,14 @@ class Runner:
         self.binary = binary or shutil.which("opencode") or str(Path.home() / ".opencode" / "bin" / "opencode")
         self.user, self.home, self.agent = user, home, agent
         self.models: list[str] = []
-        self.zen_key = ""  # the saved OpenCode Zen key; the CLI keeps its own copy through `auth login`
+        self.zen_key = ""  # the saved OpenCode Zen key, passed to the CLI as OPENCODE_API_KEY
 
     def _env(self) -> dict:
         keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TERM")}
-        return {**keep, "HOME": str(self.home)} if self.home else dict(os.environ)
+        env = {**keep, "HOME": str(self.home)} if self.home else dict(os.environ)
+        if self.zen_key:
+            env["OPENCODE_API_KEY"] = self.zen_key
+        return env
 
     async def cli(self, *args: str, timeout: float = 120) -> tuple[int, str]:
         extra = {"user": self.user, "group": self.user} if self.user and os.name == "posix" and os.geteuid() == 0 else {}
@@ -76,16 +79,12 @@ class Runner:
         return proc.returncode, ANSI.sub("", out.decode(errors="replace")).strip()
 
     async def zen_login(self, key: str) -> tuple[bool, str]:
-        """Store a Zen API key in the CLI. The form field name differs between versions, so try each."""
-        text = ""
-        for field in ("key", "apiKey"):
-            code, text = await self.cli("auth", "login", "opencode", "--method", "key", "--answer", f"{field}={key}", timeout=60)
-            if code == 0 and "Unknown form field" not in text:
-                return True, text
-        return False, text
+        """Use a Zen API key. `opencode auth login` cannot take a key without a terminal, so the child gets OPENCODE_API_KEY."""
+        self.zen_key = key
+        return True, ""
 
     async def zen_logout(self) -> None:
-        await self.cli("auth", "logout", "opencode", timeout=60)
+        self.zen_key = ""
 
     async def refresh_models(self) -> list[str]:
         code, text = await self.cli("models", timeout=60)

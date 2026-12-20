@@ -117,7 +117,7 @@ def test_zen_key(tmp_path):
         client.post("/api/setup", json={"code": admin.setup_code, "password": "longenough"})
         assert client.put("/api/zen", json={"key": "short"}).status_code == 400
         done = client.put("/api/zen", json={"key": "abcdefghij"}).json()
-        assert done == {"connected": True, "tail": "ghij"} and ("auth", "login", "opencode", "--method", "key", "--answer", "key=abcdefghij") in runner.asked
+        assert done == {"connected": True, "tail": "ghij"}
         assert (tmp_path / "zen.key").read_text() == "abcdefghij" and "abcdefghij" not in client.get("/api/zen").text
         assert client.delete("/api/zen", headers={"Content-Type": "application/json"}).json()["connected"] is False and not (tmp_path / "zen.key").exists()
 

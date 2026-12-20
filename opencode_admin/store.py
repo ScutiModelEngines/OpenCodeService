@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS api_keys(
 CREATE TABLE IF NOT EXISTS tests(
   id TEXT PRIMARY KEY, tier TEXT, score INTEGER, status TEXT, seconds REAL, detail TEXT, tested_at TEXT);
 """
-DEFAULTS = {"timeout_s": 120, "parallel": 2, "default_model": "standard", "proxy_url": ""}
+DEFAULTS = {"timeout_s": 120, "parallel": 2, "default_model": "standard", "proxy_url": "", "proxy_mode": "proton"}
 
 
 def now() -> str:

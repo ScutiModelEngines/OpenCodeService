@@ -6,6 +6,7 @@ if /i "%~1"=="config" goto config
 if /i "%~1"=="bench" goto bench
 if /i "%~1"=="server" goto server
 if /i "%~1"=="test" goto test
+if /i "%~1"=="local" goto local
 
 :menu
 echo.
@@ -16,10 +17,12 @@ echo   2  Copy tier config to %%USERPROFILE%%\.config\opencode
 echo   3  Benchmark the free models and group them into tiers
 echo   4  Update the admin page on the server ^(git pull, rebuild, restart^)
 echo   5  Run the tests
+echo   6  Run the admin page on this PC ^(no Docker, http://localhost:29655^)
 echo   Q  Quit
 echo.
-choice /c 12345Q /n /m "What do you want to do? "
-if errorlevel 6 exit /b 0
+choice /c 123456Q /n /m "What do you want to do? "
+if errorlevel 7 exit /b 0
+if errorlevel 6 goto local
 if errorlevel 5 goto test
 if errorlevel 4 goto server
 if errorlevel 3 goto bench
@@ -27,9 +30,10 @@ if errorlevel 2 goto config
 goto install
 
 :install
-where pnpm >nul 2>&1 || (echo pnpm not found. Install pnpm first. & pause & exit /b 1)
-call pnpm add -g opencode-ai@latest || goto fail
-call opencode --version
+rem npm and pnpm only ship the 1.x line; the page needs 2.x, so use the official script (same pinned version as the Dockerfile).
+where bash >nul 2>&1 || (echo bash not found. Install Git for Windows first. & pause & exit /b 1)
+bash -c "curl -fsSL https://opencode.ai/install | bash -s -- --version 2.6.5" || goto fail
+"%USERPROFILE%\.opencode\bin\opencode.exe" --version
 pause
 exit /b 0
 
@@ -57,6 +61,13 @@ exit /b 0
 
 :test
 uv run --no-project --with pytest --with httpx --with starlette --with aiosqlite --with uvicorn pytest tests -q
+pause
+exit /b %errorlevel%
+
+:local
+rem No Docker: configure a local WARP client or a reachable VPN proxy on the VPN page.
+set PORT=29655
+uv run --no-project --with starlette --with aiosqlite --with uvicorn python -m opencode_admin --port 29655
 pause
 exit /b %errorlevel%
 

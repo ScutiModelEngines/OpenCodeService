@@ -9,7 +9,7 @@ from starlette.testclient import TestClient
 from opencode_admin import bench, security
 from opencode_admin.app import Admin, create_app
 from opencode_admin import toolprompt
-from opencode_admin.runner import Runner, RunnerError, agents_config, clean_reply, flatten, is_free
+from opencode_admin.runner import Runner, RunnerError, agents_config, clean_reply, flatten, is_free, quota_delay
 from opencode_admin.store import Store
 
 
@@ -177,6 +177,35 @@ def test_proxy_setting(tmp_path):
         assert runner._env()["HTTPS_PROXY"] == "http://other:1080"
         client.put("/api/settings", json={**body, "proxy_url": ""})
         assert runner._env()["HTTPS_PROXY"] == "http://gluetun:8888"  # blank uses the default
+
+
+def test_quota_and_warp(tmp_path, monkeypatch):
+    assert quota_delay("Free limit reached — retrying in 21h 48m attempt #1") == 78480
+    assert quota_delay("Free usage exceeded") == 3600
+    assert quota_delay("connection failed, retrying in 2s") == 0
+
+    runner = FakeRunner()
+    runner.stream = Runner.stream.__get__(runner)
+    admin = Admin(Store(str(tmp_path / "db")), runner, tmp_path, tmp_path / "home", {})
+    with TestClient(create_app(admin)) as client:
+        client.post("/api/setup", json={"code": admin.setup_code, "password": "longenough"})
+        key = client.post("/api/keys", json={"name": "test"}).json()["key"]
+        client.put("/api/settings", json={"timeout_s": 120, "parallel": 2, "default_model": "standard", "proxy_mode": "warp", "proxy_url": ""})
+        assert runner.proxy == "http://127.0.0.1:40000"
+
+        async def broken(force=False):
+            raise RunnerError("unavailable", "WARP disconnected")
+
+        monkeypatch.setattr(runner, "warp_health", broken)
+        headers = {"Authorization": f"Bearer {key}"}
+        body = {"model": "standard", "messages": [{"role": "user", "content": "hello"}]}
+        assert client.post("/v1/chat/completions", headers=headers, json=body).status_code == 503
+        client.portal.call(runner.remember_quota, "Free limit reached, retrying in 2h")
+        for streaming in (False, True):
+            response = client.post("/v1/chat/completions", headers=headers, json={**body, "stream": streaming})
+            assert response.status_code == 429
+            assert 7190 <= int(response.headers["Retry-After"]) <= 7200
+        assert client.portal.call(admin.store.get, "quota_until") == runner.quota_until
 
 
 TOOLS = [{"type": "function", "function": {"name": "get_time", "description": "time", "parameters": {"type": "object"}}}]

@@ -3,6 +3,7 @@ import asyncio
 import hmac
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -15,13 +16,14 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import bench, security
+from . import bench, security, warp
 from .runner import TIERS, Runner, RunnerError, write_config
 from .store import Store
 from .vpnkeys import VpnKeys
 from .toolprompt import parse_reply, render_messages, validate_tools
 
 DEFAULT_PROXY = "http://gluetun:8888"  # the compose vpn profile; used when the proxy box is blank
+WARP_PROXY = "http://127.0.0.1:40000"
 log = logging.getLogger("opencode_admin")
 WEB = Path(__file__).resolve().parent.parent / "web"
 COOKIE = "oc_session"
@@ -45,6 +47,8 @@ class Admin:
         self.setup_code = ""
         self.zen_file = data / "zen.key"  # /data is root-only; the key never goes into the database or a config file
         self.vpn = VpnKeys(data / "vpn")  # gluetun reads its pick from here
+        self.warp_socket = os.environ.get("WARP_CONTROL_SOCKET")
+        self.warp_proxy = warp.PROXY if self.warp_socket else WARP_PROXY
         self.slots = asyncio.Semaphore(2)
         self.slot_size = 2
         self.fails: dict[str, tuple[int, float]] = {}
@@ -57,6 +61,9 @@ class Admin:
             self.setup_code = secrets.token_hex(4)
             log.warning("FIRST RUN: open the page and enter setup code %s", self.setup_code)
         self.runner.proxy = await self.proxy_target()
+        self.runner.warp = (await self.store.get("proxy_mode")) == "warp"
+        self.runner.quota_until = await self.store.get("quota_until", 0.0)
+        self.runner.on_quota = lambda until: self.store.put("quota_until", until)
         if self.zen_file.exists():  # /home/oc is wiped on every rebuild, so log in again from the saved key
             key = self.zen_file.read_text().strip()
             if key and (await self.runner.zen_login(key))[0]:
@@ -104,8 +111,7 @@ class Admin:
             return self.api_error(str(error), 400)
         except RunnerError as error:
             slots.release()
-            return self.api_error(f"model {error.status}: {error.text[:200]}",
-                                  504 if error.status == "timeout" else 502)
+            return self.model_error(error.status, error.text)
         except BaseException:
             slots.release()
             raise
@@ -302,7 +308,40 @@ class Admin:
 
     async def proxy_target(self) -> str:
         """The VPN proxy the CLI always uses: the typed URL, or the default when the box is blank."""
-        return await self.store.get("proxy_url") or DEFAULT_PROXY
+        default = self.warp_proxy if await self.store.get("proxy_mode") == "warp" else DEFAULT_PROXY
+        return await self.store.get("proxy_url") or default
+
+    async def proxy_settings(self) -> dict:
+        mode = await self.store.get("proxy_mode")
+        return {"proxy_mode": mode, "proxy_url": await self.store.get("proxy_url"),
+                "proxy_default": self.warp_proxy if mode == "warp" else DEFAULT_PROXY,
+                "warp_managed": bool(self.warp_socket)}
+
+    async def save_proxy(self, body: dict) -> None:
+        proxy = str(body.get("proxy_url", await self.store.get("proxy_url"))).strip()
+        mode = body.get("proxy_mode", await self.store.get("proxy_mode"))
+        if mode not in ("proton", "warp"):
+            raise ValueError("unknown proxy mode")
+        if proxy and not re.fullmatch(r"https?://[\w.-]+(:\d{1,5})?", proxy):
+            raise ValueError("proxy must look like http://gluetun:8888")
+        await self.store.put("proxy_url", proxy)
+        await self.store.put("proxy_mode", mode)
+        self.runner.proxy = await self.proxy_target()
+        self.runner.warp = mode == "warp"
+        self.runner._warp_checked = 0
+
+    async def vpn_settings(self, request: Request):
+        if denied := await self.guard(request):
+            return denied
+        if request.method == "PUT":
+            try:
+                body = await request.json()
+                if not isinstance(body, dict):
+                    return fail("JSON object required", 400)
+                await self.save_proxy(body)
+            except ValueError as error:
+                return fail(str(error), 400)
+        return reply(await self.proxy_settings())
 
     async def settings(self, request: Request):
         if denied := await self.guard(request):
@@ -318,15 +357,39 @@ class Admin:
                 return fail("timeout 10-600 s, parallel 1-8", 400)
             if default not in TIERS and default not in self.runner.models:
                 return fail("default model is not a tier or a free model", 400)
-            proxy = str(body.get("proxy_url", await self.store.get("proxy_url"))).strip()
-            if proxy and not re.fullmatch(r"https?://[\w.-]+(:\d{1,5})?", proxy):
-                return fail("proxy must look like http://gluetun:8888", 400)
-            for key, value in (("timeout_s", timeout), ("parallel", parallel), ("default_model", default), ("proxy_url", proxy)):
+            if "proxy_mode" in body or "proxy_url" in body:
+                try:
+                    await self.save_proxy(body)
+                except ValueError as error:
+                    return fail(str(error), 400)
+            for key, value in (("timeout_s", timeout), ("parallel", parallel), ("default_model", default)):
                 await self.store.put(key, value)
-            self.runner.proxy = await self.proxy_target()
             await self.resize()
-        keys = ("timeout_s", "parallel", "default_model", "proxy_url")
-        return reply({**{k: await self.store.get(k) for k in keys}, "proxy_default": DEFAULT_PROXY})
+        keys = ("timeout_s", "parallel", "default_model")
+        return reply({**{k: await self.store.get(k) for k in keys}, **await self.proxy_settings()})
+
+    async def warp_control(self, request: Request):
+        if denied := await self.guard(request):
+            return denied
+        if not self.warp_socket:
+            return fail("WARP sidecar is not configured", 409)
+        body = {} if request.method == "GET" else await request.json()
+        if not isinstance(body, dict):
+            return fail("JSON object required", 400)
+        action = "status" if request.method == "GET" else body.get("action")
+        if action not in ("status", "connect", "disconnect", "register"):
+            return fail("unknown WARP action", 400)
+        if action == "register" and body.get("accept_terms") is not True:
+            return fail("Accept the Cloudflare terms before registering", 400)
+        try:
+            result = await warp.request(Path(self.warp_socket), action)
+        except (OSError, TimeoutError, ValueError):
+            return fail("WARP sidecar unavailable. Check that its container is running.", 503)
+        if action != "status":
+            self.runner._warp_checked = 0
+        if not result.get("ok"):
+            return fail(result.get("error", "WARP command failed"), 502)
+        return reply(result)
 
     async def zen(self, request: Request):
         """GET: connection state. PUT {key}: save and test the key. DELETE: disconnect."""
@@ -363,11 +426,19 @@ class Admin:
             except OSError as error:
                 out[name + "_error"] = str(error)
         out["changed"] = bool(out.get("vpn") and out.get("direct") and out["vpn"] != out["direct"])
+        if self.runner.warp:
+            try:
+                await self.runner.warp_health(force=True)
+                out["warp_connected"] = True
+            except RunnerError as error:
+                out.update(warp_connected=False, warp_error=error.text)
         return reply(out)
 
     async def vpn_reconnect(self, request: Request):
         if denied := await self.guard(request):
             return denied
+        if self.runner.warp:
+            return fail("Manage WARP connections in Cloudflare One Client", 409)
         if nxt := self.vpn.next_in_region():  # several keys in this region: switch key, the container restarts itself
             self.vpn.use(nxt)
             return reply({"ok": True, "restarting": True})
@@ -436,7 +507,7 @@ class Admin:
         except ValueError as error:
             return self.api_error(str(error), 400)
         if status != "ok":
-            return self.api_error(f"model {status}: {text[:200]}", 504 if status == "timeout" else 502)
+            return self.model_error(status, text)
         if tools and tool_choice != "none":
             content, tool_calls = parse_reply(text, tools)
             if tool_calls:
@@ -449,6 +520,12 @@ class Admin:
 
     def api_error(self, message: str, status: int) -> JSONResponse:
         return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status_code=status)
+
+    def model_error(self, status: str, text: str) -> JSONResponse:
+        response = self.api_error(f"model {status}: {text[:200]}", {"quota": 429, "timeout": 504, "unavailable": 503}.get(status, 502))
+        if status == "quota":
+            response.headers["Retry-After"] = str(self.runner.retry_after)
+        return response
 
     async def api_auth(self, request: Request) -> JSONResponse | None:
         header = request.headers.get("authorization", "")
@@ -482,6 +559,8 @@ def create_app(admin: Admin) -> Starlette:
         Route("/api/settings", admin.settings, methods=["GET", "PUT"]),
         Route("/api/zen", admin.zen, methods=["GET", "PUT", "DELETE"]),
         Route("/api/vpn-reconnect", admin.vpn_reconnect, methods=["POST"]),
+        Route("/api/vpn-settings", admin.vpn_settings, methods=["GET", "PUT"]),
+        Route("/api/warp", admin.warp_control, methods=["GET", "POST"]),
         Route("/api/ip", admin.ip, methods=["GET"]),
         Route("/api/vpn-keys", admin.vpn_keys, methods=["GET", "POST"]),
         Route("/api/vpn-keys/{id}", admin.vpn_key_item, methods=["DELETE"]),

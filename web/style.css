@@ -16,6 +16,8 @@ button:active:not(:disabled),a:active{transform:scale(.97)}
 
 /* controls */
 input,select,textarea{padding:8px 16px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--bg);font-weight:400;min-height:40px}
+.consent{display:flex;align-items:center;gap:8px;min-height:44px;margin-bottom:8px}
+.consent input{flex:none;width:20px;height:20px;min-height:0;padding:0;accent-color:var(--accent)}
 textarea{resize:vertical;min-height:128px}
 .pill{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 24px;border:1px solid var(--border);border-radius:9999px;background:none;font-weight:600;cursor:pointer;white-space:nowrap}
 .pill:hover:not(:disabled){background:var(--surface)}
@@ -76,7 +78,7 @@ code,.mono{font:14px ui-monospace,Consolas,monospace;word-break:break-all}
  .app{grid-template-rows:minmax(0,1fr) auto}.top,.rail{display:none}
  .main{margin:0;border:0;border-radius:0;background:var(--bg)}.panel,.list{background:var(--surface)}
  .mhead{display:flex;align-items:center;gap:8px;height:56px;padding:0 16px;flex:none}.mhead h1{flex:1;margin:0;font-size:16px}.mhead .ic{margin-inline-end:-8px}
- .tabs{display:grid;grid-template-columns:repeat(4,1fr);height:64px;background:var(--bg)}
+ .tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));height:64px;background:var(--bg)}
  .tab{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--muted);text-decoration:none;font-size:12px}.tab[aria-current=page]{color:var(--accent);font-weight:600}
  .split,.tiers{grid-template-columns:1fr}
  .item{grid-template-columns:minmax(0,1fr) auto}.item.head{display:none}.item .hide-s{display:none}

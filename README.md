@@ -2,7 +2,7 @@
 
 Self-hosted admin page for the official [OpenCode](https://opencode.ai/docs/) CLI, plus the scripts that install the CLI. It does not use OpenCode's own web UI.
 
-The page has four views: **Playground** (send one prompt to a tier or free model), **API keys** (keys that let other apps call the models), **Models and tiers** (benchmark, tier groups, which model each tier uses) and **Settings** (default model, time limit, parallel prompts, admin password). Port `29655`.
+The page has five views: **Playground** (send one prompt to a tier or free model), **API keys** (keys that let other apps call the models), **Models and tiers** (benchmark and tier groups), **VPN** (provider, connection, registration, keys and IP checks), and **Settings** (default model, time limit, parallel prompts, admin password). Port `29655`.
 
 OpenCode limits free chat models to its own client ([docs](https://opencode.ai/docs/zen/), [terms](https://opencode.ai/legal/terms-of-service)). The API calls the CLI, not an imitation of it, but check the terms before you give a key to another app.
 
@@ -37,8 +37,10 @@ Upgrade the CLI inside the image: change `OPENCODE_VERSION` in `Dockerfile` and 
 
 Run `run.bat`:
 
-1. **Install or update the OpenCode CLI**: `pnpm add -g opencode-ai@latest`.
+1. **Install or update the OpenCode CLI**: official install script, pinned to 2.6.5 (needs Git bash).
 2. **Copy tier config**: puts `opencode.json` in `%USERPROFILE%\.config\opencode`. An existing file is kept; merge by hand.
+
+5. **Run the admin page on this PC**: no Docker, open `http://localhost:29655`. Use the **VPN** page to configure an installed local WARP client or another reachable VPN proxy.
 
 Then run `opencode` in a project folder and connect your account.
 
@@ -50,12 +52,22 @@ Run `./install.sh`. It runs the official install script from opencode.ai (no Nod
 
 Routes only the OpenCode CLI's traffic through a `gluetun` container, so opencode.ai sees the VPN's IP.
 
-1. In your Proton account make a WireGuard config for a free server. In **Settings, VPN keys** add its `PrivateKey` with a name and a region (country). Add as many keys as you like, in any regions.
+1. In your Proton account make a WireGuard config for a free server. On the **VPN** page, add its `PrivateKey` with a name and a region (country). Add as many keys as you like, in any regions.
 2. `docker compose --profile vpn up -d`.
-3. OpenCode CLI traffic always uses the proxy in Settings, `http://gluetun:8888` when the box is blank. Keep the vpn profile running, or the CLI cannot reach Zen.
+3. Select ProtonVPN on the **VPN** page. Its default proxy is `http://gluetun:8888` when the box is blank. Keep the vpn profile running when using ProtonVPN.
 4. **Use** picks the active key and region. The container restarts itself within seconds (its start script watches `data/vpn/active.env`; no Docker socket). **Reconnect VPN** switches to the next key of the same region, or just reconnects when the region has one key.
 
 Keys are stored in `data/vpn/keys.json` (mode 600, never sent back to the page). The VPN hides your IP from opencode.ai only. The Zen key still identifies you. Not tested against a real Proton account.
+
+## Cloudflare WARP
+
+The standard Docker deployment starts a sidecar using the official [Cloudflare client](https://developers.cloudflare.com/warp-client/get-started/). Open the **VPN** page, select **Cloudflare WARP**, clear any old proxy override, and save. In the WARP card, accept Cloudflare's terms and click **Register** once, then use **Connect** and **Disconnect**. The registration persists in the `warp-state` Docker volume and is reused when the container restarts. The proxy and control socket are private to the Compose deployment.
+
+When running the admin service directly without Docker, install and connect the official desktop client in Local proxy mode. The blank proxy field uses `http://127.0.0.1:40000`.
+
+Check IP verifies WARP's connection using Cloudflare's trace endpoint. Chat requests check tunnel health before starting and return an unavailable error if the check fails. Each subsequent request rechecks a failed connection, allowing service to resume when the Cloudflare client recovers. Manual disconnect is respected. The service sets proxy variables only for its CLI subprocesses.
+
+When OpenCode reports a free-quota error, the service saves its cooldown to SQLite and returns HTTP 429 with `Retry-After` for new chat requests. Streaming and benchmark requests share the cooldown. If OpenCode provides no retry interval, the service waits an hour before accepting another request.
 
 ## Tiers
 

@@ -1,6 +1,7 @@
 """Run the OpenCode CLI for one prompt. Only free models and the four tiers can be asked for."""
 import asyncio
 import json
+import math
 import os
 import re
 import shutil
@@ -16,6 +17,18 @@ CHAT_AGENT = "chat"  # an agent that may not use tools: a prompt cannot make it 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 FREE_EXTRA = {"big-pickle"}  # free models whose id does not end in -free
 DENY_ALL = [{"action": "*", "resource": "*", "effect": "deny"}]
+QUOTA = re.compile(r"free (?:usage |model )?limit reached|free usage exceeded", re.I)
+RETRY = re.compile(r"(?:retry(?:ing)?|reset(?:s)?)\s+in\s+((?:\d+\s*[dhms]\s*)+)", re.I)
+
+
+def quota_delay(text: str) -> int:
+    if not QUOTA.search(text):
+        return 0
+    match = RETRY.search(text)
+    if not match:
+        return 3600
+    units = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    return max(1, sum(int(n) * units[u.lower()] for n, u in re.findall(r"(\d+)\s*([dhms])", match[1], re.I)))
 
 
 def is_free(model: str) -> bool:
@@ -61,6 +74,11 @@ class Runner:
         self.user, self.home, self.agent = user, home, agent
         self.models: list[str] = []
         self.proxy = ""
+        self.warp = False
+        self.quota_until = 0.0
+        self.on_quota = None
+        self._warp_checked = 0.0
+        self._warp_lock = asyncio.Lock()
         self.zen_key = ""  # the saved OpenCode Zen key, passed to the CLI as OPENCODE_API_KEY
 
     def _env(self) -> dict:
@@ -69,8 +87,42 @@ class Runner:
         if self.zen_key:
             env["OPENCODE_API_KEY"] = self.zen_key
         if self.proxy:  # the VPN sidecar's HTTP proxy; only the CLI child uses it, never the admin page
-            env.update(HTTPS_PROXY=self.proxy, HTTP_PROXY=self.proxy, NO_PROXY="localhost,127.0.0.1")
+            for key in tuple(env):
+                if key.lower() in {"https_proxy", "http_proxy", "all_proxy", "no_proxy"}:
+                    env.pop(key)
+            env.update(HTTPS_PROXY=self.proxy, HTTP_PROXY=self.proxy, ALL_PROXY=self.proxy, NO_PROXY="localhost,127.0.0.1")
         return env
+
+    @property
+    def retry_after(self) -> int:
+        return max(0, math.ceil(self.quota_until - time.time()))
+
+    async def remember_quota(self, detail: str) -> bool:
+        delay = quota_delay(detail)
+        if not delay:
+            return False
+        self.quota_until = max(self.quota_until, time.time() + delay)
+        if self.on_quota:
+            await self.on_quota(self.quota_until)
+        return True
+
+    async def warp_health(self, force: bool = False) -> None:
+        async with self._warp_lock:
+            if not force and time.monotonic() < self._warp_checked:
+                return
+            proxy = self.proxy
+            def check():
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({"https": proxy}))
+                with opener.open("https://www.cloudflare.com/cdn-cgi/trace", timeout=5) as response:
+                    return response.read(4096).decode().splitlines()
+            try:
+                lines = await asyncio.to_thread(check)
+                if not any(line in ("warp=on", "warp=plus") for line in lines):
+                    raise OSError("WARP tunnel is disconnected")
+            except OSError as error:
+                self._warp_checked = 0
+                raise RunnerError("unavailable", f"WARP proxy unavailable: {error}") from error
+            self._warp_checked = time.monotonic() + 15
 
     async def cli(self, *args: str, timeout: float = 120) -> tuple[int, str]:
         extra = {"user": self.user, "group": self.user} if self.user and os.name == "posix" and os.geteuid() == 0 else {}
@@ -139,6 +191,11 @@ class Runner:
         self.zen_key = ""
 
     async def refresh_models(self) -> list[str]:
+        if self.warp:
+            try:
+                await self.warp_health()
+            except RunnerError:
+                return self.models
         code, text = await self.cli("models", "--standalone", timeout=60)
         self.models = [m for m in text.split() if is_free(m)] if code == 0 else []
         return self.models
@@ -155,14 +212,13 @@ class Runner:
         raise ValueError(f"unknown or paid model: {model}")
 
     async def ask(self, model: str, prompt: str, timeout: float) -> tuple[str, str, float]:
-        """Return (status, text, seconds). Status is ok, error, timeout or empty."""
-        flags = self.target(model)
+        """Collect the same structured CLI events used by streaming chat."""
         start = time.monotonic()
-        code, text = await self.cli("run", "--standalone", *flags, prompt, timeout=timeout)
-        status = "timeout" if code == -1 else "error" if code else "ok"
-        reply = clean_reply(text) if status == "ok" else text
-        if status == "ok" and not reply:
-            status = "empty"
+        try:
+            reply = "".join([part async for part in self.stream(model, prompt, timeout)])
+            status = "ok" if reply else "empty"
+        except RunnerError as error:
+            status, reply = error.status, error.text
         return status, reply, round(time.monotonic() - start, 1)
 
     async def stream(self, model: str, prompt: str, timeout: float) -> AsyncIterator[str]:
@@ -173,6 +229,10 @@ class Runner:
         or timeout. Kills the child when the generator closes or is cancelled.
         """
         flags = self.target(model)  # raises ValueError before starting
+        if self.retry_after:
+            raise RunnerError("quota", f"Free limit reached; retry in {self.retry_after}s")
+        if self.warp:
+            await self.warp_health()
         extra = {"user": self.user, "group": self.user} if self.user and os.name == "posix" and os.geteuid() == 0 else {}
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -216,7 +276,9 @@ class Runner:
                     if event:
                         if event.get("type") == "error":
                             error = event.get("error")
-                            error_text = str(error.get("message") or "CLI error") if isinstance(error, dict) else str(error or "CLI error")
+                            error_text = str(error.get("message") or error.get("data") or "CLI error") if isinstance(error, dict) else str(error or "CLI error")
+                            if await self.remember_quota(json.dumps(event)):
+                                raise RunnerError("quota", f"Free limit reached; retry in {self.retry_after}s")
                         delta = _extract_text(event)
                         if delta:
                             got_text = True

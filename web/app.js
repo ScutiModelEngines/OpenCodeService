@@ -6,9 +6,10 @@ const ICONS = {
   playground: '<path d="M5 4l14 8-14 8z"/>',
   keys: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/>',
   models: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>',
+  vpn: '<path d="M12 3l8 3v6c0 4-3 7-8 9-5-2-8-5-8-9V6z"/><path d="m9 12 2 2 4-4"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
 };
-const PAGES = [["playground", "Playground"], ["keys", "API keys"], ["models", "Models and tiers"], ["settings", "Settings"]];
+const PAGES = [["playground", "Playground"], ["keys", "API keys"], ["models", "Models and tiers"], ["vpn", "VPN"], ["settings", "Settings"]];
 let pollTimer = null;
 
 async function api(path, method = "GET", body) {
@@ -115,7 +116,7 @@ function buildNav() {
 }
 $("collapse").onclick = () => { $("app").classList.toggle("slim"); $("tip").classList.remove("show"); $("collapse").setAttribute("aria-label", $("app").classList.contains("slim") ? "Expand the menu" : "Collapse the menu"); };
 
-const pages = { playground, keys, models, settings };
+const pages = { playground, keys, models, vpn: vpnPage, settings };
 async function route() {
   clearInterval(pollTimer);
   const id = pages[location.hash.slice(1)] ? location.hash.slice(1) : "playground";
@@ -221,14 +222,18 @@ async function models(view) {
   }
 }
 
-async function settings(view) {
-  const [s, { models: rows, tiers }, zen, vpn] = await Promise.all([api("settings"), api("models"), api("zen"), api("vpn-keys")]);
-  view.innerHTML = `<div class="page"><header><h2>Settings</h2></header><div class="split">
-    <form id="zf" class="panel"><h3>OpenCode Zen</h3>
-      <p class="muted small">${zen.connected ? `Connected, key ending ${esc(zen.tail)}.` : "Not connected. Free models share a small limit without a key."} Only free models are ever used.</p>
-      <input type="text" name="username" value="zen" autocomplete="username" hidden>
-      <label class="field">API key<input name="key" type="password" autocomplete="new-password" placeholder="${zen.connected ? "Paste a new key to replace it" : "Paste your Zen API key"}" required></label>
-      <div class="row end">${zen.connected ? '<button id="zd" class="pill" type="button"><span>Disconnect</span></button>' : ""}<button id="zs" class="pill primary" type="submit"><span>${zen.connected ? "Replace key" : "Connect"}</span></button></div></form>
+async function vpnPage(view) {
+  const [s, vpn] = await Promise.all([api("vpn-settings"), api("vpn-keys")]);
+  if (location.hash !== "#vpn") return;
+  view.innerHTML = `<div class="page"><header><h2>VPN</h2></header><div class="split">
+    <form id="vpn-provider" class="panel"><h3>Active provider</h3>
+      <label class="field">VPN provider<select name="proxy_mode"><option value="proton" ${s.proxy_mode === "proton" ? "selected" : ""}>ProtonVPN</option><option value="warp" ${s.proxy_mode === "warp" ? "selected" : ""}>Cloudflare WARP</option></select></label>
+      <label class="field">VPN proxy (optional override)<input name="proxy_url" value="${esc(s.proxy_url || "")}" placeholder="${esc(s.proxy_default)}" autocomplete="off"></label>
+      <p class="muted small">${s.warp_managed ? "Leave the override blank to use the selected Docker sidecar." : "WARP uses the installed Cloudflare client in Local proxy mode."}</p>
+      <div class="row end"><button id="vpn-save" class="pill primary" type="submit"><span>Save</span></button></div></form>
+    <div class="panel"><h3>My IP address</h3>
+      <p id="ipo" class="muted small" role="status">Check your direct and VPN IP addresses.</p>
+      <div class="row end"><button id="ipr" class="pill" type="button" ${s.proxy_mode === "warp" ? "hidden" : ""}><span>Reconnect VPN</span></button><button id="ipb" class="pill primary" type="button"><span>Check IP</span></button></div></div>
     <div class="panel"><h3>VPN keys (ProtonVPN WireGuard)</h3>
       <p class="muted small">Save several keys, each with a region. The active one is used. Reconnect VPN switches to the next key of the same region. <a href="https://account.proton.me/u/0/vpn/WireGuard" target="_blank" rel="noopener">Create a free key</a>: pick GNU/Linux, Free server configs, Create, then paste the <span class="mono">PrivateKey</span> value from the file.</p>
       ${vpn.keys.map((k) => `<div class="row"><b>${esc(k.label)}</b><span>${esc(k.region)}</span><span class="mono">…${esc(k.tail)}</span>
@@ -239,16 +244,80 @@ async function settings(view) {
         <label class="field">Region (country)<input name="region" placeholder="Netherlands" required maxlength="60"></label>
         <label class="field">Private key<input name="key" type="password" autocomplete="new-password" placeholder="Paste the PrivateKey value" required></label>
         <div class="row end"><button id="vs" class="pill primary" type="submit"><span>Add key</span></button></div></form></div>
-    <div class="panel"><h3>My IP address</h3>
-      <p id="ipo" class="muted small">Press Check to see the IP that websites see, and whether the VPN proxy changed it.</p>
-      <div class="row end"><button id="ipr" class="pill" type="button"><span>Reconnect VPN</span></button><button id="ipb" class="pill primary" type="button"><span>Check IP</span></button></div></div>
+    ${s.warp_managed ? `<div class="panel"><h3>Cloudflare WARP</h3>
+      <p id="warp-status" class="muted small" role="status">Checking sidecar…</p>
+      <form id="warp-registration" hidden>
+        <label class="consent"><input name="terms" type="checkbox" required><span>I accept the <a href="https://developers.cloudflare.com/warp-client/legal/" target="_blank" rel="noopener">Cloudflare WARP terms</a>.</span></label>
+        <div class="row end"><button id="warp-register" class="pill primary" type="submit"><span>Register</span></button></div>
+      </form>
+      <div class="row end" id="warp-connection" hidden><button id="warp-disconnect" class="pill" type="button"><span>Disconnect</span></button><button id="warp-connect" class="pill primary" type="button"><span>Connect</span></button></div>
+      <div class="row end"><button id="warp-refresh" class="pill" type="button"><span>Refresh status</span></button></div></div>` : ""}
+    </div></div>`;
+  const rerender = () => { if (location.hash === "#vpn") return vpnPage(view); };
+  $("vpn-provider").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("vpn-save"), async () => { await api("vpn-settings", "PUT", Object.fromEntries(f)); toast("VPN settings saved"); await rerender(); }); };
+  $("ipr").onclick = () => busy($("ipr"), async () => { const r = await api("vpn-reconnect", "POST"); if (r.restarting) return toast("VPN restarting with the next key, check the IP in about 20 s"); toast("VPN reconnected"); $("ipb").click(); });
+  if ($("warp-status")) {
+    const status = $("warp-status");
+    const connect = $("warp-connect"), disconnect = $("warp-disconnect");
+    const registration = $("warp-registration"), connection = $("warp-connection"), refresh = $("warp-refresh");
+    const check = async () => {
+      try {
+        const r = await api("warp");
+        status.textContent = r.status;
+        registration.hidden = r.registered !== false;
+        connection.hidden = r.registered !== true;
+      } catch (error) {
+        status.textContent = error.message;
+        registration.hidden = connection.hidden = true;
+      }
+    };
+    refresh.onclick = () => busy(refresh, check);
+    registration.onsubmit = (e) => {
+      e.preventDefault();
+      return busy($("warp-register"), async () => {
+        refresh.disabled = true;
+        try {
+          await api("warp", "POST", { action: "register", accept_terms: registration.elements.terms.checked });
+          registration.reset();
+          toast("WARP registered");
+          await check();
+        } finally { refresh.disabled = false; }
+      });
+    };
+    for (const [button, action] of [[connect, "connect"], [disconnect, "disconnect"]]) {
+      button.onclick = () => busy(button, async () => {
+        const other = button === connect ? disconnect : connect;
+        other.disabled = refresh.disabled = true;
+        try { await api("warp", "POST", { action }); }
+        finally { other.disabled = refresh.disabled = false; await check(); }
+      });
+    }
+    void check();
+  }
+  $("ipb").onclick = () => busy($("ipb"), async () => {
+    const r = await api("ip");
+    const line = (label, ip, err) => `<div>${label}: <b class="mono">${esc(ip || err || "unknown")}</b></div>`;
+    $("ipo").innerHTML = line("Direct", r.direct, r.direct_error) + line("Through VPN", r.vpn, r.vpn_error)
+      + `<div>${r.warp_connected === true ? "WARP connected." : r.warp_connected === false ? esc(r.warp_error) : r.changed ? "VPN is working: the IP changed." : "VPN IP verification inconclusive."}</div>`;
+  });
+  $("vf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("vs"), async () => { await api("vpn-keys", "POST", Object.fromEntries(f)); toast("VPN key added"); await rerender(); }); };
+  view.querySelectorAll("[data-use]").forEach((b) => (b.onclick = () => busy(b, async () => { await api(`vpn-keys/${b.dataset.use}/use`, "POST"); toast("VPN restarting with this key, check the IP in about 20 s"); await rerender(); })));
+  view.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => busy(b, async () => { await api(`vpn-keys/${b.dataset.del}`, "DELETE"); toast("VPN key removed"); await rerender(); })));
+}
+
+async function settings(view) {
+  const [s, { models: rows, tiers }, zen] = await Promise.all([api("settings"), api("models"), api("zen")]);
+  view.innerHTML = `<div class="page"><header><h2>Settings</h2></header><div class="split">
+    <form id="zf" class="panel"><h3>OpenCode Zen</h3>
+      <p class="muted small">${zen.connected ? `Connected, key ending ${esc(zen.tail)}.` : "Not connected. Free models share a small limit without a key."} Only free models are ever used.</p>
+      <input type="text" name="username" value="zen" autocomplete="username" hidden>
+      <label class="field">API key<input name="key" type="password" autocomplete="new-password" placeholder="${zen.connected ? "Paste a new key to replace it" : "Paste your Zen API key"}" required></label>
+      <div class="row end">${zen.connected ? '<button id="zd" class="pill" type="button"><span>Disconnect</span></button>' : ""}<button id="zs" class="pill primary" type="submit"><span>${zen.connected ? "Replace key" : "Connect"}</span></button></div></form>
     <form id="sf" class="panel"><h3>Service</h3>
       <label class="field">Default model for API calls without a model<select name="default_model">${modelOptions(rows, tiers, s.default_model)}</select></label>
       <label class="field">Time limit per prompt (seconds)<input name="timeout_s" type="number" min="10" max="600" inputmode="numeric" value="${s.timeout_s}"></label>
       <label class="field">Prompts at the same time<input name="parallel" type="number" min="1" max="8" inputmode="numeric" value="${s.parallel}"></label>
       <p class="muted small">Playground, API calls and the benchmark share this limit.</p>
-      <label class="field">VPN proxy (blank = ${esc(s.proxy_default)})<input name="proxy_url" value="${esc(s.proxy_url || "")}" placeholder="${esc(s.proxy_default)}" autocomplete="off"></label>
-      <p class="muted small">OpenCode CLI traffic always goes through the VPN container, so keep it running: <span class="mono">docker compose --profile vpn up -d</span>. Add a key in the VPN keys card first. <a href="https://github.com/qdm12/gluetun-wiki/blob/main/setup/providers/protonvpn.md" target="_blank" rel="noopener">Provider guide</a></p>
       <div class="row end"><button id="ss" class="pill primary" type="submit"><span>Save</span></button></div></form>
     <form id="pwf" class="panel"><h3>Admin password</h3>
       <input type="text" name="username" value="admin" autocomplete="username" hidden>
@@ -257,16 +326,6 @@ async function settings(view) {
       <div class="row end"><button id="sp" class="pill primary" type="submit"><span>Change password</span></button>
       <button id="so" class="pill" type="button"><span>Log out</span></button></div></form></div></div>`;
   $("zf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("zs"), async () => { await api("zen", "PUT", { key: f.get("key") }); toast("Zen connected"); settings(view); }); };
-  $("ipr").onclick = () => busy($("ipr"), async () => { const r = await api("vpn-reconnect", "POST"); if (r.restarting) return toast("VPN restarting with the next key, check the IP in about 20 s"); toast("VPN reconnected"); $("ipb").click(); });
-  $("ipb").onclick = () => busy($("ipb"), async () => {
-    const r = await api("ip");
-    const line = (label, ip, err) => `<div>${label}: <b class="mono">${esc(ip || err || "unknown")}</b></div>`;
-    $("ipo").innerHTML = line("Direct", r.direct, r.direct_error) + line("Through VPN", r.vpn, r.vpn_error)
-      + `<div>${r.changed ? "VPN is working: the IP changed." : "Not changed: the VPN container is not running or is down."}</div>`;
-  });
-  $("vf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("vs"), async () => { await api("vpn-keys", "POST", Object.fromEntries(f)); toast("VPN key added"); settings(view); }); };
-  view.querySelectorAll("[data-use]").forEach((b) => (b.onclick = () => busy(b, async () => { await api(`vpn-keys/${b.dataset.use}/use`, "POST"); toast("VPN restarting with this key, check the IP in about 20 s"); settings(view); })));
-  view.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => busy(b, async () => { await api(`vpn-keys/${b.dataset.del}`, "DELETE"); toast("VPN key removed"); settings(view); })));
   if ($("zd")) $("zd").onclick = () => busy($("zd"), async () => { await api("zen", "DELETE"); toast("Zen disconnected"); settings(view); });
   $("sf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("ss"), async () => { await api("settings", "PUT", Object.fromEntries(f)); toast("Saved"); }); };
   $("pwf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("sp"), async () => { await api("password", "POST", { current: f.get("current"), password: f.get("password") }); e.target.reset(); toast("Password changed"); }); };

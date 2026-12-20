@@ -7,11 +7,17 @@ services:
       - "${SERVICE_BIND:-0.0.0.0}:${SERVICE_PORT:-29655}:8080"
     volumes:
       - ./data:/data
+      - warp-control:/run/opencode-warp
+    environment:
+      WARP_CONTROL_SOCKET: /run/opencode-warp/control.sock
+    networks:
+      - default
+      - warp
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
   # Optional VPN for the OpenCode CLI only. Start: docker compose --profile vpn up -d
-  # Then set "VPN proxy" in Settings to http://gluetun:8888.
+  # Then select ProtonVPN on the VPN page.
   gluetun:
     image: qmcgaw/gluetun:v3
     container_name: opencode-vpn
@@ -32,3 +38,29 @@ services:
       - ./vpn/gluetun-auth.toml:/gluetun/auth/config.toml:ro
       - ./vpn/gluetun-run.sh:/gluetun-run.sh:ro
       - ./data/vpn:/vpn:ro  # key and country picked in the admin page
+
+  # Official Cloudflare client. No published ports or host networking.
+  warp:
+    build:
+      context: .
+      dockerfile: vpn/warp.Dockerfile
+    restart: unless-stopped
+    init: true
+    tmpfs:
+      - /run/dbus
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - warp-state:/var/lib/cloudflare-warp
+      - warp-control:/run/opencode-warp
+    networks:
+      - warp
+
+networks:
+  warp:
+
+volumes:
+  warp-state:
+  warp-control:

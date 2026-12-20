@@ -139,7 +139,7 @@ class Runner:
         self.zen_key = ""
 
     async def refresh_models(self) -> list[str]:
-        code, text = await self.cli("models", timeout=60)
+        code, text = await self.cli("models", "--standalone", timeout=60)
         self.models = [m for m in text.split() if is_free(m)] if code == 0 else []
         return self.models
 
@@ -158,7 +158,7 @@ class Runner:
         """Return (status, text, seconds). Status is ok, error, timeout or empty."""
         flags = self.target(model)
         start = time.monotonic()
-        code, text = await self.cli("run", *flags, prompt, timeout=timeout)
+        code, text = await self.cli("run", "--standalone", *flags, prompt, timeout=timeout)
         status = "timeout" if code == -1 else "error" if code else "ok"
         reply = clean_reply(text) if status == "ok" else text
         if status == "ok" and not reply:
@@ -176,7 +176,7 @@ class Runner:
         extra = {"user": self.user, "group": self.user} if self.user and os.name == "posix" and os.geteuid() == 0 else {}
         try:
             proc = await asyncio.create_subprocess_exec(
-                self.binary, "run", *flags, "--format", "json", prompt,
+                self.binary, "run", "--standalone", *flags, "--format", "json", prompt,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                 stdin=asyncio.subprocess.DEVNULL, env=self._env(), cwd=self.home, **extra)
         except OSError as error:

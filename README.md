@@ -52,7 +52,7 @@ Routes only the OpenCode CLI's traffic through a `gluetun` container, so opencod
 
 1. In your Proton account make a WireGuard config for a free server. Paste its `PrivateKey` value into **Settings, VPN key** (it is saved as `data/vpn/wireguard_private_key`, which gluetun reads).
 2. `docker compose --profile vpn up -d`.
-3. In Settings, set **VPN proxy** to `http://gluetun:8888` and save. Empty turns it off.
+3. Nothing else to set: OpenCode CLI traffic always uses the proxy in Settings, `http://gluetun:8888` when the box is blank. Keep the vpn profile running, or the CLI cannot reach Zen.
 4. Change country: set `VPN_COUNTRY` in `.env` (free plan: a few countries only) and run `docker compose --profile vpn up -d --force-recreate gluetun`.
 
 The VPN hides your IP from opencode.ai only. The Zen key still identifies you. Not tested against a real Proton account.

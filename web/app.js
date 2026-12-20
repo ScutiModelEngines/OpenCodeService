@@ -257,8 +257,9 @@ async function settings(view) {
   $("ipb").onclick = () => busy($("ipb"), async () => {
     const r = await api("ip");
     const line = (label, ip, err) => `<div>${label}: <b class="mono">${esc(ip || err || "unknown")}</b></div>`;
-    $("ipo").innerHTML = line("Direct", r.direct, r.direct_error) + (r.proxy ? line("Through VPN", r.vpn, r.vpn_error)
-      + `<div>${r.changed ? "VPN is working: the IP changed." : "Not changed: the VPN proxy is not in use or is down."}</div>` : "<div>VPN proxy is off.</div>");
+    $("ipo").innerHTML = line("Direct", r.direct, r.direct_error) + line("Through VPN", r.vpn, r.vpn_error)
+      + `<div>${r.changed ? "VPN is working: the IP changed." : "Not changed: the VPN container is not running or is down."}</div>`
+      + `<div class="muted">${r.in_use ? "OpenCode CLI uses the VPN." : "Switch is off: OpenCode CLI does not use the VPN yet. Tick the box above and save."}</div>`;
   });
   $("vf").onsubmit = (e) => { e.preventDefault(); const f = new FormData(e.target); return busy($("vs"), async () => { await api("vpn-key", "PUT", { key: f.get("key") }); toast("VPN key saved"); settings(view); }); };
   if ($("vd")) $("vd").onclick = () => busy($("vd"), async () => { await api("vpn-key", "DELETE"); toast("VPN key removed"); settings(view); });

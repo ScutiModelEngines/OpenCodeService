@@ -301,8 +301,10 @@ class Admin:
 
     async def proxy_now(self) -> str:
         """The proxy the CLI uses: empty when the switch is off, the typed URL, or the default when it is blank."""
-        if not await self.store.get("proxy_on"):
-            return ""
+        return await self.proxy_target() if await self.store.get("proxy_on") else ""
+
+    async def proxy_target(self) -> str:
+        """The VPN proxy to test and reconnect, whether or not the CLI is switched to use it."""
         return await self.store.get("proxy_url") or DEFAULT_PROXY
 
     async def settings(self, request: Request):
@@ -357,10 +359,9 @@ class Admin:
         """Public IP seen directly and through the VPN proxy (when set), so the page can show the VPN works."""
         if denied := await self.guard(request):
             return denied
-        out: dict = {"proxy": self.runner.proxy}
-        for name, proxy in (("direct", ""), ("vpn", self.runner.proxy)):
-            if name == "vpn" and not proxy:
-                break
+        target = await self.proxy_target()
+        out: dict = {"proxy": target, "in_use": bool(self.runner.proxy)}
+        for name, proxy in (("direct", ""), ("vpn", target)):
             try:
                 out[name] = await self.runner.public_ip(proxy)
             except OSError as error:
@@ -371,10 +372,8 @@ class Admin:
     async def vpn_reconnect(self, request: Request):
         if denied := await self.guard(request):
             return denied
-        if not self.runner.proxy:
-            return fail("set the VPN proxy first", 400)
         try:
-            await self.runner.vpn_reconnect(self.runner.proxy)
+            await self.runner.vpn_reconnect(await self.proxy_target())
         except OSError as error:
             return fail(f"VPN reconnect failed: {error}", 502)
         return reply({"ok": True})

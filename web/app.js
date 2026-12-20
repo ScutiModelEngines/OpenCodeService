@@ -44,6 +44,19 @@ document.documentElement.className = localStorage.theme || "";
 $("theme").onclick = $("theme2").onclick = theme;
 
 // ---- dialogs: primary button focused; destructive confirms focus Cancel; field dialogs focus the field ----
+// navigator.clipboard exists only on https/localhost; the hub or a LAN http page needs the execCommand path.
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const t = document.createElement("textarea");
+  t.value = text;
+  t.style.cssText = "position:fixed;opacity:0";
+  ($("dlg").open ? $("dlg") : document.body).appendChild(t); // inside the modal, or focus is trapped out of it
+  t.select();
+  const ok = document.execCommand("copy");
+  t.remove();
+  if (!ok) throw new Error("copy failed");
+}
+
 function dialog(html, onSubmit) {
   const d = $("dlg");
   d.innerHTML = `<form method="dialog">${html}</form>`;
@@ -170,7 +183,7 @@ async function keys(view) {
       const { key } = await api("keys", "POST", { name: f.get("name") });
       setTimeout(() => dialog(`<h2>Copy your key</h2><p class="muted">It is shown once. Only a hash is kept.</p><p class="mono panel">${esc(key)}</p>
         <div class="row end"><button class="pill" value="copy" type="button" id="kc"><span>Copy</span></button><button class="pill primary" value="ok" autofocus><span>Done</span></button></div>`)
-        .querySelector("#kc").onclick = () => navigator.clipboard?.writeText(key).then(() => toast("Copied"), () => toast("Copy failed")), 0);
+        .querySelector("#kc").onclick = () => copyText(key).then(() => toast("Copied"), () => toast("Copy failed")), 0);
       route();
     });
   view.querySelectorAll("[data-id]").forEach((b) => (b.onclick = () => dialog(`<h2>Revoke ${esc(b.dataset.name)}?</h2><p class="muted">Apps using this key stop working. This cannot be undone.</p>

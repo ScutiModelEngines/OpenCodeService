@@ -322,17 +322,10 @@ class Admin:
             key = str((await request.json()).get("key", "")).strip()
             if not 8 <= len(key) <= 300 or any(c.isspace() for c in key):
                 return fail("that does not look like an API key", 400)
-            old = self.runner.zen_key
-            logged, text = await self.runner.zen_login(key)
-            if logged:
-                status, text, _ = await self.runner.ask("standard", "Reply with ok.", 60)
-            if not logged or status != "ok":  # a wrong key must not replace a working one
-                if old:
-                    await self.runner.zen_login(old)
-                else:
-                    await self.runner.zen_logout()
-                return fail(f"Zen key failed: {' '.join(text.split())[-200:] or 'no reply'}", 400)
-            self.runner.zen_key = key
+            valid, text = await self.runner.zen_check(key)
+            if not valid:
+                return fail(f"Zen key failed: {text}", 400)
+            await self.runner.zen_login(key)
             await self.runner.refresh_models()
             self.zen_file.touch(mode=0o600)
             self.zen_file.write_text(key)

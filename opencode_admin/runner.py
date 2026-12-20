@@ -5,6 +5,8 @@ import os
 import re
 import shutil
 import time
+import urllib.error
+import urllib.request
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -47,6 +49,9 @@ def agents_config(tiers: dict[str, str]) -> dict:
     return {"$schema": "https://opencode.ai/config.json", "default_agent": CHAT_AGENT, "agents": agents}
 
 
+ZEN_MODELS = "https://opencode.ai/zen/v1/models"
+
+
 class Runner:
     """Runs `opencode` as a child process. In a container started as root, the child drops to `user`."""
 
@@ -82,6 +87,19 @@ class Runner:
         """Use a Zen API key. `opencode auth login` cannot take a key without a terminal, so the child gets OPENCODE_API_KEY."""
         self.zen_key = key
         return True, ""
+
+    async def zen_check(self, key: str) -> tuple[bool, str]:
+        """Ask Zen's model list with the key: 401 means a wrong key. A chat test would fail on a busy free model."""
+        def call() -> tuple[bool, str]:
+            req = urllib.request.Request(ZEN_MODELS, headers={"Authorization": f"Bearer {key}", "User-Agent": "opencode-admin"})
+            try:
+                urllib.request.urlopen(req, timeout=20).close()
+                return True, ""
+            except urllib.error.HTTPError as error:
+                return False, "Zen rejected this key" if error.code in (401, 403) else f"Zen answered HTTP {error.code}"
+            except OSError as error:
+                return False, f"cannot reach Zen: {error}"
+        return await asyncio.to_thread(call)
 
     async def zen_logout(self) -> None:
         self.zen_key = ""

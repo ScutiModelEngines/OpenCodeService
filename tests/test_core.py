@@ -58,6 +58,9 @@ class FakeRunner(Runner):
         self.models = ["opencode/a-free"]
         self.asked = []
 
+    async def zen_check(self, key):
+        return True, ""
+
     async def cli(self, *args, timeout=120):
         self.asked.append(args)
         return 0, "> chat · a-free\nhello" if args[:1] == ("run",) else (0, "")
